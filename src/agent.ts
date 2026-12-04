@@ -41,6 +41,8 @@ import { personalReadingEnabled } from "./reading-library.js";
 import { cleanUrl, noDashes, toWhatsApp } from "./text.js";
 import { toWallTime } from "./time.js";
 import { cleanToolReply, contentWasDelivered, isHoldingReply, stripToolStatusNotes, toolFailed, toolReplyFallback, unsupportedActionClaim, type ToolResult } from "./tool-replies.js";
+import { callingAvailable, callingOwner, callingTools, requestCall } from "./calling-client.js";
+import { callPlan } from "./calling-types.js";
 import { voiceHistory, voiceHistoryText, voiceInstructions, voiceTools, voiceReply, voiceTask, VOICE_MORE_TOOLS, VOICE_DRAFT_RULE, VOICE_COVERAGE_RULE } from "./voice-context.js";
 import type { VoicePreparation } from "./speech-preparation.js";
 
@@ -1013,6 +1015,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       ? [{ type: "web_search" as const, user_location: { type: "approximate" as const, timezone: user.timezone, ...(user.city && { city: user.city }) } }]
       : []),
     ...ownTools,
+    ...(!group && !microphoneTurn && user.owner && callingAvailable() ? callingTools : []),
     ...(!group && tweetsEnabled(user.id, chat.id) ? tweetTools : []),
     ...(!group && mailReviewEnabled(user.id) ? mailReviewTools : []),
     ...(!group && user.owner && !guest && codingEnabled() ? codingTools : []),
@@ -1051,7 +1054,10 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
 
   const availableTools = tools;
   if (compactVoice) tools = voiceTools(availableTools);
-  let system = compactVoice ? voiceInstructions(user, memory) : fullSystem;
+  const callingInstructions = !group && !microphoneTurn && user.owner && callingAvailable()
+    ? "\n- Ordinary phone calls use prepare_phone_call, only on an explicit request. Research an exact real number if needed, and include every fact and limit they authorize in the goal. Preparation sends a code preview, never dials. Only a later typed yes C-number approves one attempt. Calling has a separate approval flow; never use confirm_send for it. Phone reminders require prepare_call_reminder and explicit later schedule approval, and call only the owner's registered number. Normal urgent reminders remain voice notes. Use phone_call_status for actual state and cancel_phone_call to stop a C-number. A submitted, ringing or connected call is not a completed task. Never pretend an unconfigured or failed call happened."
+    : "";
+  let system = compactVoice ? voiceInstructions(user, memory) : fullSystem + callingInstructions;
   let expandedVoiceTools = false;
   let voiceDraft = compactVoice && !microphoneIncomplete && !voiceTask(batch.map(m=>m.text).join("\n"));
 
@@ -1324,6 +1330,8 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
     reply=toWhatsApp(`I couldn’t confirm that request. Here’s what’s actually saved:\n\n${controlHouseholdBasket("household_basket_show",{},user.id,chat.id)}\n\n${await householdCheckout.status(user.id,chat.id)}\n\nFor Google Pay, I’ll send a payment link privately after you approve the final bill.`);
   }
   if(did.includes("showed the exact household checkout preview")||did.includes("sent article voice preparation update"))reply="";
+  if (did.includes("showed a phone-call preview")) reply = "";
+  if (toolResults.length && toolResults.every(r => /^(?:phone_call_status|cancel_phone_call)$/.test(r.name))) reply = toWhatsApp(toolResults.map(r => r.output).join("\n"));
   if (!reply && !did.length && !automatic) reply = "I got a bit lost on that one. Mind asking again, maybe a different way?";
 
   if(articleAudioEnabled()&&!isGuest(user)&&!microphoneTurn&&!batch.some(m=>requestedArticleAudio(m.text.replace(/\(voice note\)/gi,"")))&&batch.some(m=>/^https?:\/\/\S+$/i.test(m.text.trim())||/\b(?:summari[sz]e|summary|explain|elaborate)\b/i.test(m.text))){
@@ -1360,6 +1368,28 @@ async function runTool(
   microphoneTurn = false,
 ): Promise<OpenAI.Responses.ResponseInputItem.FunctionCallOutput> {
   const output = (text: string) => ({ type: "function_call_output" as const, call_id: call.call_id, output: text });
+  if (callingTools.some(t => t.name === call.name)) {
+    if (!humanTurn || microphoneTurn || chat.group || !callingOwner(chat.user.id, chat.id)) return output("Error: Calling requires the owner's private human request.");
+    try {
+      const args: unknown = JSON.parse(call.arguments);
+      if (!args || typeof args !== "object") return output("Error: Invalid calling arguments.");
+      if (call.name === "phone_call_status") return output((await requestCall({ action: "status", actor: chat.user.id })).text);
+      if (call.name === "cancel_phone_call") {
+        if (!("id" in args) || typeof args.id !== "string") return output("Error: Supply the C-number.");
+        return output((await requestCall({ action: "cancel", actor: chat.user.id, id: args.id })).text);
+      }
+      const plan = callPlan.parse(call.name === "prepare_phone_call"
+        ? { kind: "task", to: "to" in args ? args.to : undefined, goal: "goal" in args ? args.goal : undefined, maxSeconds: "max_seconds" in args ? args.max_seconds : undefined }
+        : { kind: "reminder", goal: "text" in args ? args.text : undefined, when: "when" in args ? args.when : undefined, repeat: "repeat" in args ? args.repeat : undefined, maxSeconds: "max_seconds" in args ? args.max_seconds : undefined });
+      if (plan.kind === "task" && !conversation.replace(/\D/g, "").includes(plan.to.slice(1))) return output("Error: Find the real destination number in this conversation or a public source before preparing a call.");
+      const reply = await requestCall({ action: "prepare", actor: chat.user.id, requestId: call.call_id, plan });
+      if (!reply.ok || !reply.id) return output(reply.text);
+      await actions.send(reply.text);
+      await requestCall({ action: "shown", actor: chat.user.id, id: reply.id });
+      did.push("showed a phone-call preview");
+      return output("The exact call preview was shown. Nothing was dialed. Reply with nothing; only a later typed yes with its C-number can approve it.");
+    } catch { return output("Error: I couldn't prepare or verify that calling request. Check /calls; no call is approved by this tool."); }
+  }
   if(call.name.startsWith("household_")){
     if(!householdShoppingAccess(chat.user.id,chat.group?chat.id:undefined))return output("Household shopping is not available in this chat.");
     let args:Record<string,unknown>;

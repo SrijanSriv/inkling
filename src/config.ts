@@ -90,6 +90,8 @@ export const config = {
   // General coding jobs run on a separate laptop worker. Owner's private chat only.
   codingUrl: (process.env.INKLING_CODING_URL ?? "").replace(/\/$/, "") || undefined,
   codingSecret: process.env.INKLING_CODING_SECRET || undefined,
+  callingEnabled: process.env.INKLING_CALLING_ENABLED === "true",
+  callingSocket: process.env.INKLING_CALLING_SOCKET || undefined,
   // Household shopping is separate from personal inboxes and is off until explicitly configured.
   shoppingProvider: process.env.INKLING_SHOPPING_PROVIDER === "instamart" ? "instamart" : undefined,
   zeptoEnabled: process.env.INKLING_ZEPTO_ENABLED === "true",

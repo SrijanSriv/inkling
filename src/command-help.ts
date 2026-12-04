@@ -11,6 +11,7 @@ export function commandHelp(user: User, group = false): string {
     if (config.shoppingProvider || config.zeptoEnabled) lines.push("In the household group: /shopping or /shopping basket: checkout status or basket (also /zepto, /instamart)");
     if (user.admin) lines.push("/people: registered people", "/add <name> <number> or /remove <name>: manage access", "/waitlist (or /waiting list): review people waiting", "/link whatsapp or /unlink whatsapp: your personal WhatsApp connection", "In a group: /open or /close: change who may talk to me");
     if (user.owner) lines.push("Room mic controls: /mic speech on|off|status; /mic flow current|early|status; /mic switch on|off");
+    if (user.owner) lines.push("/calls: phone calling setup/status; approve with yes C-number or stop with cancel C-number. Calling is off until configured.");
   } else if (user.admin) lines.push("/open or /close: who may talk to me in this group");
   return lines.join("\n");
 }

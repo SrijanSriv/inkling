@@ -1,6 +1,7 @@
 import { feedbackBoundary, handleFeedback } from "./feedback.js";
 import { recordIssue, startReliabilityRetention } from "./reliability-store.js";
 import { commandHelp } from "./command-help.js";
+import { callMessage, callingAvailable, callingBoundary, requestCall } from "./calling-client.js";
 import { startCommandAnnouncements } from "./command-announcements.js";
 import { articleAudio, articleAudioEnabled, createArticleOffer, articleOfferFor, articleOfferYes, articleOfferFollowup, isArticleOfferId } from "./article-audio.js";
 import { shoppingErrorReply } from "./shopping-replies.js";
@@ -19,7 +20,7 @@ import { log } from "./log.js";
 import { addPerson, isDeclined, listPeople, noteWaiting, removePerson, setUserLocation, takeWaitingFor, waitingList } from "./people.js";
 import { pollResults } from "./polls.js";
 import { addReminder, cancelReminder, listReminders, startReminders } from "./reminders.js";
-import { clearHistory, encryptStoredChats, groupOpen, loadMemory, setGroupOpen } from "./store.js";
+import { appendHistory, clearHistory, encryptStoredChats, groupOpen, loadMemory, setGroupOpen } from "./store.js";
 import { bubbles } from "./text.js";
 import { adminLink, startWeb } from "./web.js";
 import { botPhone, groupInfo, link, markRead, releaseWhatsApp, nameCall, react, resendMedia, sendImage, sendDocument, sendPoll, sendText, sendVoiceNote, setPersonLookup, setAudioAccess, showTyping, startWhatsApp, type InboundMessage } from "./whatsapp.js";
@@ -222,8 +223,8 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       finally { if (delivered) startedPending([msg]); }
       continue;
     }
-    const boundary = queue.pending.findIndex(item => item.workflow || feedbackBoundary(feedbackWords(item.msg), item.msg.replyToId) || isArticleOfferId(item.msg.replyToId) || item.msg.audioError || item.msg.source === "microphone" || shoppingApprovalCandidate(item.msg.typedText??item.msg.text));
-    const batch = queue.pending.splice(0, first.msg.source === "microphone" || feedbackBoundary(feedbackWords(first.msg), first.msg.replyToId) || isArticleOfferId(first.msg.replyToId) || shoppingApprovalCandidate(first.msg.typedText??first.msg.text) ? 1 : boundary < 0 ? queue.pending.length : boundary);
+    const boundary = queue.pending.findIndex(item => item.workflow || feedbackBoundary(feedbackWords(item.msg), item.msg.replyToId) || isArticleOfferId(item.msg.replyToId) || item.msg.audioError || item.msg.source === "microphone" || shoppingApprovalCandidate(item.msg.typedText??item.msg.text) || callingBoundary(item.msg.typedText??item.msg.text));
+    const batch = queue.pending.splice(0, first.msg.source === "microphone" || feedbackBoundary(feedbackWords(first.msg), first.msg.replyToId) || isArticleOfferId(first.msg.replyToId) || shoppingApprovalCandidate(first.msg.typedText??first.msg.text) || callingBoundary(first.msg.typedText??first.msg.text) ? 1 : boundary < 0 ? queue.pending.length : boundary);
     startedPending(batch.map((b) => b.msg));
     const { msg: last, user } = batch.at(-1)!;
     const { chatJid } = last;
@@ -261,6 +262,15 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       } catch { if(feedbackBoundary(words,last.replyToId)){await sendText(chatJid,"The private feedback list is unavailable. Nothing was shared; please try again later.");continue;} }
     }
     const shoppingWords=(last.typedText??last.text).replace(new RegExp(`^\\s*(@\\S+|${nameCall().source})[\\s,:]*`,"i"),"").trim();
+    if (batch.length === 1 && callingBoundary(shoppingWords)) {
+      let reply: string;
+      try { reply = await callMessage(user.id, key, shoppingWords, { id: last.key.id ?? "", at: last.at.getTime(), plain: last.plainText === true,
+        forwarded: !!last.forwarded, audio: !!last.audioOrigin || last.source === "microphone", private: !last.group }) ?? "Use /calls for calling status."; }
+      catch { reply = "I couldn't verify the calling result. An approved call may still be processing; check /calls before trying again."; }
+      await sendReply(chatJid, reply);
+      if (!last.group && user.owner) appendHistory(key, [{ role: "user", content: last.text }, { role: "assistant", content: reply }]);
+      continue;
+    }
     if(batch.length===1&&shoppingApprovalCandidate(shoppingWords)&&instamartEnabled()){
       try{
         const result=await householdCheckout.approve(user.id,key,shoppingWords,{plain:last.plainText===true,forwarded:last.forwarded===true,audio:!!last.audioOrigin||last.source==="microphone",at:last.at.getTime(),id:last.key.id??"",allowed:async()=>{
@@ -618,6 +628,22 @@ startMicrophone({
 const owner = getUsers().find((u) => u.owner);
 if (owner) startCodingNotifications(owner.id, notifyPerson(owner), () => link.connected);
 if (owner) startOperationNotifications(owner.id, notifyPerson(owner), () => link.connected);
+if (callingAvailable()) {
+  let busy = false;
+  setInterval(() => {
+    if (busy || !link.connected || handingOver) return;
+    const current = getUsers().find(u => u.owner); if (!current) return;
+    busy = true;
+    void (async () => {
+      const reply = await requestCall({ action: "events", actor: current.id });
+      for (const event of reply.events ?? []) {
+        const live = getUsers().find(u => u.id === current.id && u.owner); if (!live) return;
+        await sendText(`${live.phone}@s.whatsapp.net`, event.text, `CALL${event.id.toUpperCase()}`);
+        await requestCall({ action: "ack", actor: live.id, id: event.id });
+      }
+    })().catch(() => log.warn("Calling notifications delayed")).finally(() => { busy = false; });
+  }, 15000).unref();
+}
 startCommandAnnouncements(() => link.connected && !handingOver, sendText);
 startReliabilityRetention();
 startMailReview({

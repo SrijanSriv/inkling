@@ -40,6 +40,11 @@ export function toolFailed(result: ToolResult): boolean {
 /** An unrelated successful tool (e.g. a poll or a note) cannot back a reminder or playback claim. */
 export function unsupportedActionClaim(text: string, results: ToolResult[], request = ""): string | undefined {
   const succeeded = results.filter((result) => !toolFailed(result));
+  if (/\b(?:i(?:'ve| have| just)? (?:called|dialed|dialled)|(?:calling|dialing|dialling) (?:them|him|her|you|now)|call (?:is |has )?(?:connected|completed))\b|^\s*(?:called|dialed|dialled)\b/i.test(text)
+    && !/\b(?:not|couldn't|cannot|can't|wasn't|was not)\b/i.test(text)) {
+    const saved = succeeded.find(r => r.name === "phone_call_status");
+    return saved ? `Saved call state:\n${saved.output}` : "I couldn't verify that a phone call was placed. A preview is not a call; check /calls for the actual state.";
+  }
   const reminderCancelled = /\b(?:reminder|brief)\b/i.test(`${text} ${request}`) && /\b(?:cancelled|canceled|disabled|removed|turned (?:it |the reminder |the brief )?off|stopped|(?:kar\s+diya\s+band)|band\s+(?:kar\s+)?(?:diya|hai))\b/i.test(text)
     && !/\b(?:couldn't|cannot|can't|not|wasn't|was not)\b/i.test(text);
   if (reminderCancelled && !succeeded.some(r => r.name === "cancel_reminder" && /^Cancelled:/i.test(r.output)
