@@ -154,6 +154,7 @@ def main():
             stereo = np.stack([r["input"][: len(r["output"])], r["output"]], axis=1)
             write_wav(a.out / f"{trial['id']}.wav", r["output"])
             np.save(a.out / f"{trial['id']}.stereo.npy", stereo.astype(np.float16))
+        (a.out / "results.json").write_text(json.dumps({"seed": a.seed, "elapsed_s": time.monotonic() - t0, "rows": rows}, indent=1))
         print(json.dumps({k: row[k] for k in ("id", "exact", "wait_for_opening_ms", "inject_to_heard_ms")}),
               "|", asr["text"][:140], flush=True)
     (a.out / "results.json").write_text(json.dumps({"seed": a.seed, "elapsed_s": time.monotonic() - t0, "rows": rows}, indent=1))

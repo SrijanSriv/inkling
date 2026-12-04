@@ -122,6 +122,7 @@ def main():
                 kept = off is None or off - marks["at"] > len(clip) / RATE + 1.0
                 rows.append({"task": task, "trial": i, "voice": v, "kept_talking": kept, "uninterrupted_stop_ms": natural_ms,
                              "stopped_after_ms": None if off is None else round((off - marks["at"]) * 1000)})
+        (a.out / "results.json").write_text(json.dumps({"rows": rows, "speaking_rms": SPEAKING_RMS}, indent=1))
         print(json.dumps(rows[-4:]), flush=True)
     (a.out / "results.json").write_text(json.dumps({"rows": rows, "speaking_rms": SPEAKING_RMS}, indent=1))
 

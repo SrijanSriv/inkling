@@ -69,7 +69,7 @@ class MoshiSession:
         nn.quantize(self.model, bits=quant, group_size=32 if quant == 4 else 64)
         self.model.load_weights(hf_hub_download(repo, f"model.q{quant}.safetensors"), strict=True)
         self.model.warmup()
-        self.mimi = rustymimi.Tokenizer(hf_hub_download(repo, "tokenizer-e351c8d8-checkpoint125.safetensors"), num_codebooks=8)
+        self.mimi_path = hf_hub_download(repo, "tokenizer-e351c8d8-checkpoint125.safetensors")
         self.text_sampler = ForcingSampler(utils.Sampler(top_k=25, temp=text_temp))
         self.audio_sampler = utils.Sampler(top_k=250, temp=audio_temp)
         self.max_steps = max_steps
@@ -80,7 +80,9 @@ class MoshiSession:
         """A fresh conversation on the loaded weights: clears KV caches, codec state and any queued injection."""
         for c in self.model.transformer_cache:
             c.reset()
-        self.mimi.reset()
+        # rustymimi 0.4.1 streams fail after 4096 frames (an 8192-position table, two per frame), so a new
+        # conversation gets a new codec. A single session is still capped at 4096 frames (5.46 min).
+        self.mimi = rustymimi.Tokenizer(self.mimi_path, num_codebooks=8)
         self.text_sampler.queue.clear()
         self.gen = models.LmGen(model=self.model, max_steps=self.max_steps, text_sampler=self.text_sampler,
                                 audio_sampler=self.audio_sampler, check=False)
