@@ -73,6 +73,8 @@ The tandem cascade keeps every word of the backend result, because kokoro reads 
 | cascade stages and cut-off hesitations | `results/cascade-2026-12-04.json` |
 | full tables | [results-phase1.md](results-phase1.md) |
 | iPhone voice frontend | [results-iphone.md](results-iphone.md), `results/iphone-bench-2026-12-04.json` |
+| personaplex against moshi | [results-personaplex.md](results-personaplex.md), `results/inject-compare-2026-12-04.json` |
+| real backends (gemini on the Mac, ellie on the pi) | [backends.md](backends.md), `results/backend-gemini-2026-12-04.jsonl`, `results/backend-ellie-2026-12-04.jsonl` |
 | design and task contract | [architecture.md](architecture.md) |
 | models and versions | [research-matrix.md](research-matrix.md), [install.md](install.md) |
 
@@ -90,7 +92,7 @@ The tandem cascade keeps every word of the backend result, because kokoro reads 
 
 ## Out of scope
 
-1. Personaplex. Its weights are downloaded but not yet converted or tested.
-2. The real ellie backend. The adapter exists (`runtime/ellie-backend.ts`) but is not connected.
+1. Personaplex beyond one voice and one persona. Its injection results are in [results-personaplex.md](results-personaplex.md).
+2. Speaking real backend answers aloud. Both real backends answer through the runtime ([backends.md](backends.md)), but no voice test used them yet.
 3. Real microphone speech, Hindi and Hinglish, and the official full-duplex-bench data.
 4. A live iPhone conversation. The phone test used synthetic audio only.
