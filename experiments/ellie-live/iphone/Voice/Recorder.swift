@@ -49,6 +49,14 @@ final class Recorder {
         ellieSamples += s.count
     }
 
+    /// A turn the person revised before Ellie answered: its words replace the earlier line instead of adding one.
+    func revise(_ who: String, _ text: String) {
+        lock.lock()
+        if let last = meta.events.last, last.who == who { meta.events.removeLast() }
+        lock.unlock()
+        event(who, text)
+    }
+
     func event(_ who: String, _ text: String, ms: Double? = nil) {
         lock.lock(); defer { lock.unlock() }
         meta.events.append(SavedEvent(at: now, who: who, text: text, replyMs: ms))

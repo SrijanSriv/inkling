@@ -167,6 +167,7 @@ final class VoiceSession: ObservableObject {
     private var speakingCaption: UUID?        // the caption of the reply being spoken
     private var echoRms: Float = 0            // loudness of what Ellie is playing now
     private var lastVoiced = Date()           // the last frame with speech, for timing
+    private var sentencesIn: AsyncStream<String>.Continuation?  // the reply being spoken, sentence by sentence
     private var awaitingFirstAudio: Date?     // end of the person's speech, until the reply's first audio plays
     private var started = Date()
     private var turnCount = 0
@@ -318,7 +319,7 @@ final class VoiceSession: ObservableObject {
             var policy = TurnPolicy(Rules())
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
             var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
-            var tail: [Float] = [], wasSpeaking = false
+            var tail: [Float] = [], wasSpeaking = false, tentative: Date?
             for await samples in input {
                 guard let self else { return }
                 pending += samples
@@ -342,6 +343,34 @@ final class VoiceSession: ObservableObject {
                             text = ""
                             chunk.removeAll(keepingCapacity: true)
                             ring.removeAll(keepingCapacity: true)
+                            tentative = nil
+                        }
+                        if let since = tentative {
+                            // Ellie is paused on a possible barge-in: only words make it real. Her echo is gone
+                            // while she is paused, so the recognizer hears just the room.
+                            ring += audio
+                            chunk += audio
+                            if chunk.count >= 2560 {
+                                _ = try? await asr.process(audioBuffer: pcm16k(chunk))
+                                chunk.removeAll(keepingCapacity: true)
+                                text = await asr.getPartialTranscript()
+                            }
+                            if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                                Diag.log("barge-in confirmed by words after \(Int(Date().timeIntervalSince(since) * 1000)) ms")
+                                tentative = nil
+                                wasSpeaking = false
+                                self.personSpoke()
+                                if speech { self.lastVoiced = Date() }
+                            } else if Date().timeIntervalSince(since) > 1.5 {
+                                Diag.log("barge-in dropped: no words; resuming")
+                                tentative = nil
+                                self.player.play()
+                                await asr.reset()
+                                text = ""
+                                chunk.removeAll(keepingCapacity: true)
+                                ring.removeAll(keepingCapacity: true)
+                            }
+                            continue
                         }
                         tail += audio
                         if tail.count > 10 * 512 { tail.removeFirst(tail.count - 10 * 512) }
@@ -349,10 +378,11 @@ final class VoiceSession: ObservableObject {
                         let peak = audio.reduce(0) { max($0, abs($1)) }
                         overRun = speech && peak > floor ? overRun + 1 : max(0, overRun - 1)
                         if overRun == 10 {
-                            Diag.log(String(format: "barge-in: peak %.3f over floor %.3f", peak, floor))
-                            self.personSpoke()
-                            // A fresh turn holding only the person's words: the last ~320 ms that won the barge-in,
-                            // nothing from before it.
+                            Diag.log(String(format: "barge-in? peak %.3f over floor %.3f; pausing for words", peak, floor))
+                            // Pause, not stop: a cough or a door would otherwise cut her off. The turn starts fresh
+                            // from the last ~320 ms that won the barge-in, nothing from before it.
+                            self.player.pause()
+                            tentative = Date()
                             policy = TurnPolicy(Rules())
                             await asr.reset()
                             text = ""
@@ -368,6 +398,7 @@ final class VoiceSession: ObservableObject {
                         // Ellie finished on her own: start the next turn clean.
                         wasSpeaking = false
                         overRun = 0
+                        tentative = nil
                         tail.removeAll(keepingCapacity: true)
                     }
                     ring += audio
@@ -389,7 +420,7 @@ final class VoiceSession: ObservableObject {
                         self.personSpoke()
                     }
                     if speech { self.lastVoiced = Date() }
-                    if self.phase == .listening && speech { self.phase = .hearing }
+                    if self.phase == .listening && speechRun >= 6 { self.phase = .hearing }  // ~200 ms: a click is not a voice
                     let prob = policy.wantsCheck && !speech ? try? st.probability(ring[...]) : nil
                     let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
                     if let e = policy.frame(speech: speech, ms: 32, prob: prob, transcript: text), e.phase == .hardEnd {
@@ -419,6 +450,7 @@ final class VoiceSession: ObservableObject {
         switch phase {
         case .speaking:
             let said = playedSoFar()
+            request?.cancel()  // the rest of a streamed reply is not wanted
             stopSpeaking()
             if let id = speakingCaption, let i = captions.firstIndex(where: { $0.id == id }) {
                 captions[i].text = said.isEmpty ? "[interrupted before speaking]" : said + " [interrupted]"
@@ -430,6 +462,7 @@ final class VoiceSession: ObservableObject {
             haptic(.light)
         case .thinking:
             request?.cancel()  // the next end of turn sends the earlier words plus the new ones
+            if captions.last?.fromEllie == true { captions.removeLast() }  // a reply that had started streaming
             stopSpeaking()     // a filler may be playing
             phase = .hearing
         default:
@@ -439,6 +472,8 @@ final class VoiceSession: ObservableObject {
 
     private func stopSpeaking() {
         speech?.cancel()
+        sentencesIn?.finish()
+        sentencesIn = nil
         // Only what actually played goes into the recording.
         if let now = playerTime(), let head = scheduled.first, let at = head.recordAt {
             let n = Int(min(max(0, now - head.start), Int64(head.samples.count)))
@@ -494,8 +529,8 @@ final class VoiceSession: ObservableObject {
         partial = ""
         if !pendingText.isEmpty, let i = captions.lastIndex(where: { !$0.fromEllie }) { captions[i].text = words }
         else { captions.append(Caption(fromEllie: false, text: words)) }
+        if pendingText.isEmpty { recorder?.event("person", words) } else { recorder?.revise("person", words) }
         pendingText = words
-        recorder?.event("person", words)
         phase = .thinking
         turnCount += 1
         let requestId = "ios-\(Int(started.timeIntervalSince1970))-\(turnCount)"
@@ -512,13 +547,34 @@ final class VoiceSession: ObservableObject {
             guard let settings = self?.settings else { return }
             do {
                 Diag.log("asking (\(words.count) characters)")
-                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history)
+                // The reply is spoken as it streams in: each finished sentence goes to the voice at once.
+                var buffer = "", caption: UUID?
+                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history) { [weak self] delta in
+                    guard let self, !Task.isCancelled, self.phase == .thinking || self.phase == .speaking else { return }
+                    if caption == nil {
+                        Diag.log("first words after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
+                        let c = Caption(fromEllie: true, text: "")
+                        caption = c.id
+                        self.captions.append(c)
+                    }
+                    if let i = self.captions.firstIndex(where: { $0.id == caption }), self.phase != .speaking || self.speakingCaption == caption { self.captions[i].text += delta }
+                    buffer += delta
+                    let (done, rest) = Self.completeSentences(buffer)
+                    buffer = rest
+                    for s in done { self.speakStreamed(s) }
+                }
                 guard let self, !Task.isCancelled else { return }
                 self.recorder?.event("ellie", reply, ms: Date().timeIntervalSince(asked) * 1000)
                 Diag.log("reply after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
                 self.pendingText = ""
-                self.captions.append(Caption(fromEllie: true, text: reply))
-                self.say(reply)
+                if let i = self.captions.firstIndex(where: { $0.id == caption }) { self.captions[i].text = reply }
+                else { self.captions.append(Caption(fromEllie: true, text: reply)) }
+                if caption == nil { self.say(reply) }
+                else {
+                    if !buffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.speakStreamed(buffer) }
+                    self.sentencesIn?.finish()
+                    self.sentencesIn = nil
+                }
             } catch {
                 guard let self, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
                 Diag.log("ask failed: \(error)")
@@ -534,21 +590,28 @@ final class VoiceSession: ObservableObject {
     }
 
     private func say(_ text: String) {
-        guard let tts = VoiceModels.shared.tts else {
-            // The voice is still loading: wait for it, then say this.
-            phase = .thinking
-            speech = Task { [weak self] in
-                guard await VoiceModels.shared.voice() != nil, !Task.isCancelled else { return }
-                self?.say(text)
-            }
-            return
-        }
+        for s in Self.sentences(Self.speakable(text)) { speakStreamed(s) }
+        sentencesIn?.finish()
+        sentencesIn = nil
+    }
+
+    /// Adds a sentence to the reply being spoken, starting to speak if this is its first.
+    private func speakStreamed(_ sentence: String) {
+        if sentencesIn == nil { startSpeaking() }
+        for s in Self.sentences(Self.speakable(sentence)) { sentencesIn?.yield(s) }
+    }
+
+    private func startSpeaking() {
         stopSpeaking()  // a filler that is still playing gives way to the answer
+        let (stream, cont) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .unbounded)
+        sentencesIn = cont
         phase = .speaking
         heard = []
         speakingCaption = captions.last(where: { $0.fromEllie })?.id
         speech = Task { [weak self] in
-            for sentence in Self.sentences(Self.speakable(text)) {
+            // The voice may still be loading on the first turn.
+            guard let tts = await VoiceModels.shared.voice() else { return }
+            for await sentence in stream {
                 guard !Task.isCancelled else { return }
                 guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) else { continue }
                 guard let self, !Task.isCancelled else { return }
@@ -559,6 +622,13 @@ final class VoiceSession: ObservableObject {
             await self?.speech?.value
             self?.finishIfDone()
         }
+    }
+
+    /// Splits streamed text into the sentences already finished and the start of the next one.
+    nonisolated static func completeSentences(_ text: String) -> ([String], String) {
+        guard let r = text.range(of: #"(?s)^.*[.!?…](?=\s)"#, options: [.regularExpression]) else { return ([], text) }
+        let done = String(text[r.lowerBound..<r.upperBound])
+        return (sentences(done), String(text[r.upperBound...]))
     }
 
     private func play(_ samples: [Float], text: String = "") {

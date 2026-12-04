@@ -82,43 +82,60 @@ enum Keychain {
 }
 
 enum Ellie {
-    /// Gemini's "high demand" 503 usually clears within a second or two: one retry, then the failure stands.
-    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = []) async throws -> String {
-        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history) } catch let e as EllieError {
-            guard let d = e.detail, EllieError.busy(d) else { throw e }
+    /// Gemini's "high demand" 503 usually clears within a moment: one quick retry, unless words already arrived.
+    /// `onDelta` gets the reply as it is written (direct mode streams; Ellie mode answers in one piece).
+    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = [], onDelta: @escaping @MainActor (String) -> Void = { _ in }) async throws -> String {
+        var got = false
+        let relay: @MainActor (String) -> Void = { got = true; onDelta($0) }
+        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history, onDelta: relay) } catch let e as EllieError {
+            guard !got, let d = e.detail, EllieError.busy(d) else { throw e }
             Diag.log("busy, retrying once")
-            try await Task.sleep(for: .milliseconds(1500))
-            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history)
+            try await Task.sleep(for: .milliseconds(400))
+            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history, onDelta: onDelta)
         }
     }
 
-    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption]) async throws -> String {
+    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption], onDelta: @escaping @MainActor (String) -> Void) async throws -> String {
         guard let secret = settings.secret, let base = URL(string: settings.url) else { throw EllieError.notConfigured }
         var req = URLRequest(url: base.appendingPathComponent("v1/turn"), timeoutInterval: 130)
         req.httpMethod = "POST"
         req.setValue("Bearer \(secret)", forHTTPHeaderField: "authorization")
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "requestId": requestId, "text": text, "mode": settings.mode,
+            "requestId": requestId, "text": text, "mode": settings.mode, "stream": true,
             // Ellie keeps her own history; a direct call only knows what the phone sends.
             "history": settings.mode == "direct" ? history.suffix(40).map { ["who": $0.fromEllie ? "ellie" : "person", "text": String($0.text.prefix(2000))] } : [],
         ] as [String: Any])
-        let data: Data, response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: req) } catch let e as URLError {
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200, response.mimeType == "application/x-ndjson" {
+                // A streamed reply: {"delta"} lines, then {"reply"} or {"error"}.
+                for try await line in bytes.lines {
+                    guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if let d = o["delta"] as? String { await onDelta(d) }
+                    if let r = o["reply"] as? String { return r }
+                    if let e = o["error"] as? String { throw EllieError.failed(e) }
+                }
+                throw EllieError.failed("The reply stream ended early")
+            }
+            var data = Data()
+            for try await b in bytes { data.append(b) }
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            switch status {
+            case 200:
+                guard let reply = body["reply"] as? String else { throw EllieError.failed("The reply had no text") }
+                await onDelta(reply)
+                return reply
+            case 401: throw EllieError.rejected
+            case 503: throw EllieError.unavailable(body["error"] as? String ?? "HTTP 503")
+            case 504: throw EllieError.timedOut
+            default: throw EllieError.failed(body["error"] as? String ?? "HTTP \(status)")
+            }
+        } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }
             if e.code == .timedOut { throw EllieError.timedOut }
             throw EllieError.unreachable(e.localizedDescription)
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        switch status {
-        case 200:
-            guard let reply = body["reply"] as? String else { throw EllieError.failed("The reply had no text") }
-            return reply
-        case 401: throw EllieError.rejected
-        case 503: throw EllieError.unavailable(body["error"] as? String ?? "HTTP 503")
-        case 504: throw EllieError.timedOut
-        default: throw EllieError.failed(body["error"] as? String ?? "HTTP \(status)")
         }
     }
 }
