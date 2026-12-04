@@ -22,6 +22,7 @@ All numbers come from one M1 MacBook Air (16 GB) on 2026-12-04. All speech input
 | cascade | the classic voice pipeline: silence detection, then speech recognition (whisper), then a language model, then speech output (kokoro). |
 | tandem cascade | a fast voice frontend that talks to the user and hands slow work to the backend through the task runtime. |
 | task runtime | the TypeScript service that gives each backend job an id and a revision, and delivers each result once. |
+| debounce | the wait after an end-of-turn signal before the end of turn is confirmed. |
 | frame-clocked | an experiment that feeds audio frame by frame and ignores wall time. Its results do not depend on machine speed. |
 
 ## What happens
@@ -50,7 +51,7 @@ All numbers come from one M1 MacBook Air (16 GB) on 2026-12-04. All speech input
 
 1. Build the tandem cascade, with turn detection and streaming speech recognition in the voice frontend.
 2. Keep moshi injection as a research path. The next test is slower pacing of digits in the forced schedule.
-3. Test the voice frontend's speed on the iPhone 15 Plus, with open models only.
+3. Run the voice frontend on the iPhone 15 Plus. The phone test found streamed transcription and 136 ms speech output, but end-of-turn detection still cuts hesitations or waits about 1.5 s ([results-iphone.md](results-iphone.md)).
 
 ## Why this action
 
@@ -71,6 +72,7 @@ The tandem cascade keeps every word of the backend result, because kokoro reads 
 | turn-taking | `results/turns-2026-12-04/results.json` |
 | cascade stages and cut-off hesitations | `results/cascade-2026-12-04.json` |
 | full tables | [results-phase1.md](results-phase1.md) |
+| iPhone voice frontend | [results-iphone.md](results-iphone.md), `results/iphone-bench-2026-12-04.json` |
 | design and task contract | [architecture.md](architecture.md) |
 | models and versions | [research-matrix.md](research-matrix.md), [install.md](install.md) |
 
@@ -91,4 +93,4 @@ The tandem cascade keeps every word of the backend result, because kokoro reads 
 1. Personaplex. Its weights are downloaded but not yet converted or tested.
 2. The real ellie backend. The adapter exists (`runtime/ellie-backend.ts`) but is not connected.
 3. Real microphone speech, Hindi and Hinglish, and the official full-duplex-bench data.
-4. The iPhone frontend speed test, which follows this note.
+4. A live iPhone conversation. The phone test used synthetic audio only.
