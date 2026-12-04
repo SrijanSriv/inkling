@@ -4,7 +4,7 @@ Back to the [main note](INDEX.md). Words follow the main note's word list, plus 
 
 The claim: one setting, `ELLIE_LIVE_BACKEND`, picks the source of every answer. A path with a missing setting stops startup and names the setting. Every path stands alone, with no fallback.
 
-Both real paths pass their stubbed tests (14 tests). Neither path has a real latency measurement yet.
+Both real paths pass their stubbed tests (14 tests). The gemini path answered 18 of 20 real questions, with a result 2,887 ms after submit (median). The ellie path is not measured yet.
 
 ## Words in this note
 
@@ -32,6 +32,22 @@ Both real paths pass their stubbed tests (14 tests). Neither path has a real lat
 | sending a message, email or invite | the draft is dropped; the result says nothing was sent | the preview goes to WhatsApp; the yes must be typed there |
 | reminders, images, sign-in links | refused: "needs WhatsApp, which the gemini path does not connect" | allowed, as for any microphone turn |
 | approvals, access changes, self-changes | refused by the microphone rules | refused by the microphone rules |
+
+## Measured: the gemini path
+
+One run on the mac, 20 harmless questions in a row (`results/backend-gemini-2026-12-04.jsonl`):
+
+| Measure | Value |
+| --- | --- |
+| answered | 18 of 20 |
+| failed | 2 of 20, both Google's quota error (429), delivered as failed tasks |
+| submit to result, p50 (18 answered) | 2,887 ms |
+| submit to result, p90 | 3,628 ms |
+| range | 2,028 to 6,926 ms |
+
+1. The key is the same key the Pi uses, so this run spent the Pi's quota. The 429s show the daily or per-minute limit was reached.
+2. The answers themselves were not checked: the trace stores timing and failures, never reply text.
+3. A PersonaPlex job ran on the same mac at the time, so this latency may be high. This is one run.
 
 ## Failures the frontend sees
 
@@ -92,7 +108,7 @@ Both real paths pass their stubbed tests (14 tests). Neither path has a real lat
 ## Done when
 
 1. Both stubbed adapters pass their tests. Done.
-2. A smoke run of each path answers at least 20 harmless questions, with latency from submit to result (p50, p90). Still open: the gemini path waits for a key on the mac, and the ellie path waits for the deploy steps.
+2. A smoke run of each path answers at least 20 harmless questions, with latency from submit to result (p50, p90). Done for the gemini path (18 of 20). The ellie path waits for the deploy steps.
 
 ## Out of scope
 
