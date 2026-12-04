@@ -7,6 +7,7 @@ import http from "node:http";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
+import { responses, backgroundTuned } from "./ai.js";
 import { log } from "./log.js";
 
 export type LiveDeps = {
@@ -16,6 +17,27 @@ export type LiveDeps = {
   submit: (id: string, text: string) => boolean;
   /** Take a turn out of the queue if it has not started; true when it was removed. */
   withdraw: (id: string) => boolean;
+};
+
+type Line = { who: "person" | "ellie"; text: string };
+
+/** "direct" mode: one plain model call with the conversation so far, outside Ellie's queue. No tools, no memory,
+ * nothing saved and nothing sent to WhatsApp, so it cannot act for anyone: it can only talk. */
+export async function directReply(text: string, history: Line[], signal: AbortSignal): Promise<string> {
+  const res = await responses().create({
+    model: config.model, ...backgroundTuned(), store: false, max_output_tokens: 800,
+    instructions: "You are a friendly voice assistant in a spoken conversation. Answer in one to three short sentences "
+      + "of plain speech: no lists, markdown, links or emoji. You have no tools and cannot do things for the person; say so if asked.",
+    input: [...history, { who: "person" as const, text }].map(l => ({ role: l.who === "person" ? "user" as const : "assistant" as const, content: l.text })),
+  }, { signal, timeout: 60_000 });
+  return res.output_text.trim() || "Sorry, I lost my words there.";
+}
+
+const parseHistory = (h: unknown): Line[] | undefined => {
+  if (h === undefined) return [];
+  if (!Array.isArray(h) || h.length > 40) return undefined;
+  const ok = h.every(l => l && (l.who === "person" || l.who === "ellie") && typeof l.text === "string" && l.text.length <= 2000);
+  return ok ? h.map(l => ({ who: l.who, text: l.text })) : undefined;
 };
 
 type Waiter = { resolve: (reply: string) => void; reject: (error: Error) => void };
@@ -60,21 +82,35 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (!privateAddress(req.socket.remoteAddress ?? "")) return send(res, 403, { error: "forbidden" });
     if (req.method !== "POST" || req.url !== "/v1/turn") return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
-    let body: { requestId?: unknown; text?: unknown };
+    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown };
     try {
       let raw = "";
       for await (const chunk of req) {
         raw += chunk;
-        if (raw.length > 8_000) throw new Error();
+        if (raw.length > 64_000) throw new Error();
       }
       body = JSON.parse(raw);
     } catch {
-      return send(res, 400, { error: "expected JSON {requestId, text} under 8 KB" });
+      return send(res, 400, { error: "expected JSON {requestId, text} under 64 KB" });
     }
     const { requestId, text } = body;
     if (typeof requestId !== "string" || !/^[\w@.:-]{1,120}$/.test(requestId) || typeof text !== "string" || !text.trim() || text.length > 4000) {
       return send(res, 400, { error: "requestId (1-120 of letters, digits, _@.:-) and text (1-4000 characters) are required" });
     }
+    if (body.mode === "direct") {
+      const history = parseHistory(body.history);
+      if (!history) return send(res, 400, { error: "history must be up to 40 of {who: person|ellie, text}" });
+      const stop = new AbortController();
+      res.on("close", () => stop.abort());
+      try {
+        return send(res, 200, { reply: await directReply(text.trim(), history, stop.signal) });
+      } catch (err) {
+        if (stop.signal.aborted) return;
+        log.warn({ err }, "direct live turn failed");
+        return send(res, 502, { error: `Gemini failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    }
+    if (body.mode !== undefined && body.mode !== "ellie") return send(res, 400, { error: "mode must be ellie or direct" });
     if (!deps.available()) return send(res, 503, { error: "Ellie's WhatsApp is not connected right now" });
     if (active.has(requestId)) return send(res, 409, { error: "this requestId is already waiting for a reply" });
     const id = messageId();
