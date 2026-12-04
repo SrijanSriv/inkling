@@ -11,7 +11,9 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `bdce086` ("Stop Ellie answering her own echo"), installed 2026-12-04 17:58 UTC.
+The installed build is commit `86f332d` ("Stream voice replies sentence by sentence"), installed 2026-12-04
+evening at srijan's request. Its streamed direct mode needs the matching `src/live-turns.ts` on the Pi, which
+waits for srijan's yes to merge and deploy; until then the phone falls back to whole replies.
 Fixes waiting for the next install go in the list below, so they ship together when srijan asks.
 
 ### Waiting for the next install
