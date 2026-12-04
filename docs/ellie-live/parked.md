@@ -30,7 +30,6 @@ The living-room conversation showed that a noisy room still confuses turn-taking
 
 ## A single speech-to-speech model as the quick-talk frontend (2026-12-05)
 
-Idea: a small speech-to-speech model on the phone handles quick talk, and Ellie does the real work.
-`docs/lfm-audio-benchmark-results.md` (October, on the main checkout) tested LFM2.5-Audio-1.5B on a laptop CPU:
-first audio in about 2 s, but it misheard context given by voice. Next step if picked up: measure it on
-the Mac the same way as Moshi (reply time, understanding, injecting results).
+Measured on the M1: see [results-lfm.md](results-lfm.md). lfm answers single questions and relays injected
+results in about 0.3 s, and fails three-turn memory in about 4 of 5 scenarios. Open: whether it runs fast
+enough on the iPhone, and whether it is worth adding as a quick-reply voice next to ellie.
