@@ -4,7 +4,7 @@ Back to the [main note](INDEX.md). Words follow the main note's word list, plus 
 
 The claim: one setting, `ELLIE_LIVE_BACKEND`, picks the source of every answer. A path with a missing setting stops startup and names the setting. Every path stands alone, with no fallback.
 
-Both real paths pass their stubbed tests (14 tests). The gemini path answered 18 of 20 real questions, with a result 2,887 ms after submit (median). The ellie path is not measured yet.
+Both real paths pass their stubbed tests (14 tests). The gemini path answered 18 of 20 real questions, with a result 2,887 ms after submit (median). The ellie path answered 20 of 20 through the Pi, 3,242 ms after submit (median).
 
 ## Words in this note
 
@@ -48,6 +48,21 @@ One run on the mac, 20 harmless questions in a row (`results/backend-gemini-2026
 1. The key is the same key the Pi uses, so this run spent the Pi's quota. The 429s show the daily or per-minute limit was reached.
 2. The answers themselves were not checked: the trace stores timing and failures, never reply text.
 3. A PersonaPlex job ran on the same mac at the time, so this latency may be high. This is one run.
+
+## Measured: the ellie path
+
+One run from the mac to the Pi, 20 harmless questions in a row (`results/backend-ellie-2026-12-04.jsonl`), after the endpoint was deployed (inkling#13, commit `a6951d1`):
+
+| Measure | Value |
+| --- | --- |
+| answered | 20 of 20 |
+| submit to result, p50 | 3,242 ms |
+| submit to result, p90 | 18,185 ms |
+| range | 725 to 19,152 ms |
+
+1. The mac is not on the Tailscale network, so the run went through an SSH tunnel (`localhost:8797` to the Pi's Tailscale address).
+2. The p90 is six times the median. The cause is not known: the Pi's queue, Gemini retries after the earlier quota errors, or the tunnel. This is one run.
+3. Every answer also appeared in the owner's WhatsApp chat, as designed.
 
 ## Failures the frontend sees
 
@@ -108,7 +123,7 @@ One run on the mac, 20 harmless questions in a row (`results/backend-gemini-2026
 ## Done when
 
 1. Both stubbed adapters pass their tests. Done.
-2. A smoke run of each path answers at least 20 harmless questions, with latency from submit to result (p50, p90). Done for the gemini path (18 of 20). The ellie path waits for the deploy steps.
+2. A smoke run of each path answers at least 20 harmless questions, with latency from submit to result (p50, p90). Done for the gemini path (18 of 20). Done for the ellie path (20 of 20).
 
 ## Out of scope
 
