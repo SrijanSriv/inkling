@@ -67,7 +67,16 @@ The persona asks for clear, brief answers and says nothing about lookups. A pers
 
 ### Frame time
 
-The median frame took 189 to 195 ms for personaplex and 154 to 159 ms for moshi in these runs. The machine was loaded during both runs, and the loads differed, so these two numbers are not a fair comparison. A quiet timing run is the fair comparison. Both models miss the 80 ms deadline by more than 2 times either way.
+The injection runs ran under different machine loads, so their frame times are not compared here. A separate timing run alternated the two models: moshi, personaplex, moshi, personaplex, 1,500 frames each.
+
+| Run | Model step p50 | Frame p50 | Frame p95 | Frames over 80 ms | Peak memory | Load time |
+| --- | --- | --- | --- | --- | --- | --- |
+| moshi, run 1 | 109 ms | 179 ms | 243 ms | 1,500 of 1,500 | 3.4 GB | 3.5 s |
+| personaplex, run 1 | 114 ms | 193 ms | 303 ms | 1,500 of 1,500 | 3.9 GB | 13.8 s |
+| moshi, run 2 | 114 ms | 177 ms | 244 ms | 1,500 of 1,500 | 4.0 GB | 3.8 s |
+| personaplex, run 2 | 112 ms | 172 ms | 225 ms | 1,500 of 1,500 | 4.0 GB | 13.4 s |
+
+The two models show no measurable speed difference: the personaplex range (172 to 193 ms) contains the moshi range (177 to 179 ms). The load average reached 11.9 during personaplex run 1, which may explain its slower frames. Personaplex's load time includes its 86-frame prompt. Both models miss the 80 ms deadline on every frame, by about 2.2 times.
 
 ## Where to look
 
@@ -77,6 +86,7 @@ The median frame took 189 to 195 ms for personaplex and 154 to 159 ms for moshi 
 | personaplex trials, audio and transcripts | `results/inject-personaplex-2026-12-04/` |
 | moshi trials | `results/inject-2026-12-04/` |
 | scoring rules | `frontend/compare_inject.py`, `frontend/facts.py` |
+| frame time | `results/steps-moshiko-{1,2}-2026-12-04.json`, `results/steps-personaplex-{1,2}-2026-12-04.json`, load averages in the matching `.load` files |
 | conversion and the prompt phase | `frontend/personaplex_convert.py`, `frontend/personaplex_session.py` |
 
 ## The check
