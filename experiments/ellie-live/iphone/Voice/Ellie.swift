@@ -1,0 +1,132 @@
+import AVFoundation
+import Foundation
+import Security
+
+// Talking to Ellie on the Pi: POST /v1/turn on the live-turns endpoint, reached over Tailscale.
+// The secret lives in the Keychain; the address and the recording switch in UserDefaults.
+
+enum EllieError: Error {
+    case setup(String), notConfigured, rejected, unavailable(String), failed(String), timedOut, unreachable(String)
+    /// The full error, for the caption and the log; never read aloud.
+    var detail: String? {
+        switch self { case .failed(let s), .unavailable(let s): return s; default: return nil }
+    }
+    /// Google's "model overloaded" answer (503 UNAVAILABLE, "high demand").
+    static func busy(_ s: String) -> Bool { s.contains("503") || s.localizedCaseInsensitiveContains("high demand") || s.contains("UNAVAILABLE") }
+
+    /// What the person hears: the real failure, in a short sentence.
+    var spoken: String {
+        switch self {
+        case .setup(let s): return "Something on the phone failed: \(s)."
+        case .notConfigured: return "Ellie's address or secret isn't set up yet. Open settings to add them."
+        case .rejected: return "Ellie refused the connection. The secret on this phone doesn't match the Pi's."
+        case .unavailable(let s): return Self.busy(s) ? "Gemini is busy right now. Try again in a moment." : "Ellie can't answer right now: \(s)."
+        case .failed(let s): return Self.busy(s) ? "Gemini is busy right now. Try again in a moment." : "Ellie couldn't answer that."
+        case .timedOut: return "Ellie didn't answer within two minutes."
+        case .unreachable(let s): return "I can't reach Ellie. \(s) Is Tailscale on?"
+        }
+    }
+}
+
+final class Settings: ObservableObject {
+    private let defaults = UserDefaults.standard
+    @Published var url: String { didSet { defaults.set(url, forKey: "url") } }
+    @Published var saveConversations: Bool { didSet { defaults.set(saveConversations, forKey: "save") } }
+    @Published var hasSecret: Bool
+    /// "ellie": the real Ellie on the Pi (tools, memory, WhatsApp). "direct": a plain Gemini call through the Pi.
+    @Published var mode: String { didSet { defaults.set(mode, forKey: "mode") } }
+
+    init() {
+        url = defaults.string(forKey: "url") ?? ""
+        saveConversations = defaults.object(forKey: "save") as? Bool ?? true
+        hasSecret = Keychain.read() != nil
+        mode = defaults.string(forKey: "mode") ?? "ellie"
+        importDroppedSecret()
+    }
+
+    var secret: String? { Keychain.read() }
+
+    func setSecret(_ s: String) {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        Keychain.write(t)
+        hasSecret = true
+    }
+
+    /// A secret copied into the app's Documents as ellie-secret.txt (from the Mac, by devicectl) moves into the
+    /// Keychain and the file is deleted, so nobody has to type 64 characters on the phone.
+    private func importDroppedSecret() {
+        let f = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ellie-secret.txt")
+        guard let s = try? String(contentsOf: f, encoding: .utf8) else { return }
+        setSecret(s)
+        try? FileManager.default.removeItem(at: f)
+    }
+}
+
+enum Keychain {
+    private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "ellie-live", kSecAttrAccount as String: "pi"]
+    static func read() -> String? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+    static func write(_ s: String) {
+        SecItemDelete(query as CFDictionary)
+        var q = query
+        q[kSecValueData as String] = Data(s.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+}
+
+enum Ellie {
+    /// Gemini's "high demand" 503 usually clears within a second or two: one retry, then the failure stands.
+    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = []) async throws -> String {
+        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history) } catch let e as EllieError {
+            guard let d = e.detail, EllieError.busy(d) else { throw e }
+            Diag.log("busy, retrying once")
+            try await Task.sleep(for: .milliseconds(1500))
+            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history)
+        }
+    }
+
+    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption]) async throws -> String {
+        guard let secret = settings.secret, let base = URL(string: settings.url) else { throw EllieError.notConfigured }
+        var req = URLRequest(url: base.appendingPathComponent("v1/turn"), timeoutInterval: 130)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(secret)", forHTTPHeaderField: "authorization")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "requestId": requestId, "text": text, "mode": settings.mode,
+            // Ellie keeps her own history; a direct call only knows what the phone sends.
+            "history": settings.mode == "direct" ? history.suffix(40).map { ["who": $0.fromEllie ? "ellie" : "person", "text": String($0.text.prefix(2000))] } : [],
+        ] as [String: Any])
+        let data: Data, response: URLResponse
+        do { (data, response) = try await URLSession.shared.data(for: req) } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            if e.code == .timedOut { throw EllieError.timedOut }
+            throw EllieError.unreachable(e.localizedDescription)
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        switch status {
+        case 200:
+            guard let reply = body["reply"] as? String else { throw EllieError.failed("The reply had no text") }
+            return reply
+        case 401: throw EllieError.rejected
+        case 503: throw EllieError.unavailable(body["error"] as? String ?? "HTTP 503")
+        case 504: throw EllieError.timedOut
+        default: throw EllieError.failed(body["error"] as? String ?? "HTTP \(status)")
+        }
+    }
+}
+
+func pcm16k(_ s: [Float]) -> AVAudioPCMBuffer {
+    let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+    let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(s.count))!
+    b.frameLength = AVAudioFrameCount(s.count)
+    s.withUnsafeBufferPointer { b.floatChannelData![0].update(from: $0.baseAddress!, count: s.count) }
+    return b
+}

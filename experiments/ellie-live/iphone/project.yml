@@ -24,6 +24,7 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "5.0"
+        COREML_CODEGEN_LANGUAGE: None  # SmartTurn.swift and its neighbours wrap the models by hand
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -33,3 +34,35 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: local.ellielive.bench
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
+  Voice:
+    type: application
+    platform: iOS
+    sources:
+      - path: Voice
+      - path: Bench/SmartTurn.swift
+      - path: Bench/Turn.swift
+      - path: Bench/models
+        excludes: [parity.json, vad_parity.json]
+    dependencies:
+      - package: FluidAudio
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        COREML_CODEGEN_LANGUAGE: None
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Ellie
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Ellie listens while voice mode is open. Speech is recognized on this phone.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        PRODUCT_BUNDLE_IDENTIFIER: local.ellielive.voice
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: Voice/Info.plist
+      properties:
+        UIBackgroundModes: [audio]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true

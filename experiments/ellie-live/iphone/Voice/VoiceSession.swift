@@ -1,0 +1,631 @@
+import os
+import AVFoundation
+import FluidAudio
+import Foundation
+import UIKit
+
+// One hands-free conversation with Ellie, all speech work on the phone:
+// mic (with echo cancellation) -> Silero per 32 ms -> Parakeet streaming transcript -> turn policy v2 with Smart Turn
+// -> the turn goes to Ellie on the Pi (live-turns endpoint, over Tailscale) -> Kokoro speaks the reply sentence by
+// sentence. Speaking while Ellie thinks revises the turn; speaking while she talks interrupts her.
+// Every failure is said and shown as it happened; nothing pretends to be an answer.
+
+enum VoicePhase: Equatable {
+    case loading(String), listening, hearing, thinking, speaking, muted, failed(String)
+    var label: String {
+        switch self {
+        case .loading(let s): return s
+        case .listening, .hearing: return "Listening"
+        case .thinking: return "Thinking"
+        case .speaking: return "Speaking"
+        case .muted: return "Microphone off"
+        case .failed(let s): return s
+        }
+    }
+}
+
+struct Caption: Identifiable, Equatable {
+    let id = UUID()
+    let fromEllie: Bool
+    var text: String
+    var failed = false
+}
+
+/// The models load once per app run and are shared by every conversation.
+@MainActor
+final class VoiceModels: ObservableObject {
+    static let shared = VoiceModels()
+    var asr: StreamingEouAsrManager?
+    var tts: KokoroAneManager?
+    var smartTurn: SmartTurn?
+    var fillers: [String: [Float]] = [:]
+    static let voice = "af_heart"
+    enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
+    struct Step: Identifiable { let id: String; let title: String; var state: StepState }
+    /// The setup checklist the screens show until everything is ready.
+    @Published var steps: [Step] = [
+        Step(id: "turn", title: "Turn detection", state: .waiting),
+        Step(id: "asr", title: "Speech recognition", state: .waiting),
+        Step(id: "voice", title: "Ellie's voice", state: .waiting),
+    ]
+    var ready: Bool { steps.allSatisfy { $0.state == .done } }
+    var detail: String { Self.firstTime ? "First time only: downloading about 300 MB of models and preparing them for this phone. It can take a few minutes." : "Loading models." }
+    private func mark(_ id: String, _ state: StepState) { if let i = steps.firstIndex(where: { $0.id == id }) { steps[i].state = state } }
+
+    /// Called at app launch: everything loads (and downloads, the first time) before anyone taps Talk, and keeps
+    /// going for a while if the app goes to the background.
+    func warmUp() {
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "models")
+        Task {
+            async let voiceDone = voice()
+            do { try await load { _ in } } catch {}
+            _ = await voiceDone
+            UIApplication.shared.endBackgroundTask(bg)
+        }
+    }
+
+    private var loading: Task<Void, Error>?
+    private var report: (String) -> Void = { _ in }
+    /// The first launch downloads the speech models (a few hundred MB) and compiles them; later launches only load.
+    static var firstTime: Bool { !UserDefaults.standard.bool(forKey: "modelsReady") }
+
+    /// One load shared by everyone: the home screen starts it early, and voice mode waits for the same one.
+    func load(progress: @escaping (String) -> Void) async throws {
+        report = progress
+        if loading == nil { loading = Task { try await loadOnce() } }
+        do { try await loading!.value } catch { loading = nil; throw error }
+    }
+
+    private var voiceLoad: Task<KokoroAneManager, Error>?
+
+    /// Listening needs only Smart Turn and speech recognition. Ellie's voice loads beside them, and the first
+    /// reply waits for it (`voice()`), so the person can start talking sooner.
+    private func loadOnce() async throws {
+        if asr != nil { return }
+        let note = Self.firstTime ? "\n\nFirst time only: downloading speech models. This can take a few minutes." : ""
+        let progress: (String) -> Void = { [weak self] m in Task { @MainActor in self?.report(m + note) } }
+        let clock = ContinuousClock.now
+        if voiceLoad == nil { voiceLoad = Task { try await self.loadVoice() } }
+        progress("Getting ready")
+        mark("turn", .working(since: Date()))
+        do { smartTurn = try SmartTurn() } catch { mark("turn", .failed(error.localizedDescription)); throw error }
+        mark("turn", .done)
+        let a = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 1280)
+        progress("Loading speech recognition")
+        mark("asr", .working(since: Date()))
+        do { try await a.loadModels() } catch { mark("asr", .failed(error.localizedDescription)); throw error }
+        mark("asr", .done)
+        asr = a
+        log.info("listening ready after \(clock.duration(to: .now), privacy: .public)")
+        UserDefaults.standard.set(true, forKey: "modelsReady")
+    }
+
+    /// Ellie's voice, waiting for it to load if needed.
+    func voice() async -> KokoroAneManager? {
+        if let tts { return tts }
+        if voiceLoad == nil { voiceLoad = Task { try await self.loadVoice() } }
+        do { return try await voiceLoad!.value } catch { voiceLoad = nil; mark("voice", .failed(error.localizedDescription)); log.error("voice failed: \(error, privacy: .public)"); return nil }
+    }
+
+    private func loadVoice() async throws -> KokoroAneManager {
+        let clock = ContinuousClock.now
+        mark("voice", .working(since: Date()))
+        let t = KokoroAneManager(version: .v3)
+        try await t.initialize(preloadVoices: [Self.voice])
+        // Fillers are the same audio every run: synthesize once, then read them from disk.
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-\(Self.voice)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in FillerPicker.fillers {
+            let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
+            if let d = try? Data(contentsOf: file), !d.isEmpty {
+                fillers[f] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            } else {
+                let samples = try await t.synthesizeDetailed(text: f, voice: Self.voice).samples
+                fillers[f] = samples
+                try? samples.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: file)
+            }
+        }
+        tts = t
+        mark("voice", .done)
+        log.info("voice ready after \(clock.duration(to: .now), privacy: .public)")
+        return t
+    }
+}
+
+private let log = Logger(subsystem: "local.ellielive.voice", category: "models")
+
+@MainActor
+final class VoiceSession: ObservableObject {
+    @Published var phase: VoicePhase = .loading("Getting ready") { didSet { if phase != oldValue { Diag.log("phase \(phase)") } } }
+    @Published var level: Float = 0  // 0...1, the orb follows whoever is talking
+    @Published var captions: [Caption] = []
+    @Published var partial = ""
+    @Published var muted = false
+
+    private let settings: Settings
+    private let engine = AVAudioEngine()
+    private var observers: [NSObjectProtocol] = []
+    private var watchdog: Task<Void, Never>?
+    private let player = AVAudioPlayerNode()
+    private let playFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    private let micFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+    private var input: AsyncStream<[Float]>?
+    private var frames: AsyncStream<[Float]>.Continuation?
+    private var pipeline: Task<Void, Never>?
+    private var request: Task<Void, Never>?
+    private var speech: Task<Void, Never>?
+    private var recorder: Recorder?
+    private var picker = FillerPicker()
+    private var rng = SystemRandomNumberGenerator()
+    private var pendingText = ""  // words of a turn sent to Ellie, kept so speaking again revises it
+    private var queuedBuffers = 0
+    /// Ellie's audio in the player, oldest first, so a barge-in knows what was actually heard.
+    private struct Scheduled { let id = UUID(); let samples: [Float]; let text: String; let start: Int64; let recordAt: Int? }
+    private var scheduled: [Scheduled] = []
+    private var scheduledEnd: Int64 = 0      // player sample time where the last scheduled buffer ends
+    private var heard: [String] = []          // sentences of the current reply that finished playing
+    private var speakingCaption: UUID?        // the caption of the reply being spoken
+    private var echoRms: Float = 0            // loudness of what Ellie is playing now
+    private var lastVoiced = Date()           // the last frame with speech, for timing
+    private var awaitingFirstAudio: Date?     // end of the person's speech, until the reply's first audio plays
+    private var started = Date()
+    private var turnCount = 0
+
+    init(settings: Settings) { self.settings = settings }
+
+    // MARK: lifecycle
+
+    func start() async {
+        do {
+            // Ask for the microphone before the long load, so the prompt appears straight away.
+            let allowed = await AVAudioApplication.requestRecordPermission()
+            Diag.log("--- voice mode opened; microphone allowed \(allowed), mode \(settings.mode)")
+            guard allowed else {
+                phase = .failed("Ellie can't hear you. Turn on the microphone for Ellie in the Settings app.")
+                return
+            }
+            try await VoiceModels.shared.load { [weak self] s in self?.phase = .loading(s) }
+            try configureAudio()
+            if settings.saveConversations { recorder = try Recorder() }
+            started = Date()
+            startPipeline()
+            try engine.start()
+            Diag.log("engine running \(engine.isRunning)")
+            if ProcessInfo.processInfo.arguments.contains("--echo-test") { echoTest() }
+            observers = [
+                NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+                    Diag.log("engine configuration changed")
+                    MainActor.assumeIsolated { self?.restartAfterChange() }
+                },
+                NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { n in Diag.log("session interrupted \(n.userInfo ?? [:])") },
+            ]
+            Task { [engine] in
+                for s in [1, 3] { try? await Task.sleep(for: .seconds(s)); Diag.log("after \(s)s engine running \(engine.isRunning), app state \(UIApplication.shared.applicationState.rawValue)") }
+            }
+            // iOS can stop the engine without a configuration-change notice reaching us in time: check every
+            // second while the conversation lasts, and start it again.
+            watchdog = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, self.frames != nil else { return }
+                    if !self.engine.isRunning { Diag.log("engine found stopped"); self.restartAfterChange() }
+                }
+            }
+            phase = .listening
+        } catch {
+            Diag.log("start failed: \(error)")
+            phase = .failed("Couldn't start: \(error.localizedDescription)")
+        }
+    }
+
+    func end() {
+        request?.cancel()
+        speech?.cancel()
+        player.stop()
+        watchdog?.cancel()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        frames?.finish()
+        frames = nil
+        pipeline?.cancel()
+        recorder?.finish(captions: captions)
+        recorder = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func toggleMute() {
+        muted.toggle()
+        if muted, phase == .listening || phase == .hearing { phase = .muted }
+        if !muted, phase == .muted { phase = .listening }
+    }
+
+    private func configureAudio() throws {
+        let s = AVAudioSession.sharedInstance()
+        try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try s.setActive(true)
+        // Echo cancellation: Ellie's own voice must not count as the person speaking.
+        try engine.inputNode.setVoiceProcessingEnabled(true)
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+        let (stream, cont) = AsyncStream.makeStream(of: [Float].self, bufferingPolicy: .unbounded)
+        frames = cont
+        input = stream
+        try installMicTap()
+    }
+
+    nonisolated private static func convert(_ buf: AVAudioPCMBuffer, _ converter: AVAudioConverter, _ format: AVAudioFormat) -> [Float]? {
+        let capacity = AVAudioFrameCount(Double(buf.frameLength) * format.sampleRate / buf.format.sampleRate) + 16
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        var fed = false
+        var err: NSError?
+        converter.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buf
+        }
+        guard err == nil, let p = out.floatChannelData else { return nil }
+        return Array(UnsafeBufferPointer(start: p[0], count: Int(out.frameLength)))
+    }
+
+    // MARK: listening
+
+    /// The microphone tap, converting whatever the hardware gives to 16 kHz mono. Installed again after iOS
+    /// reconfigures the engine (turning on echo cancellation does that right after start), since the format can change.
+    private func installMicTap() throws {
+        guard let cont = frames else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        let inFormat = engine.inputNode.outputFormat(forBus: 0)
+        let s = AVAudioSession.sharedInstance()
+        Diag.log("audio route in \(s.currentRoute.inputs.map(\.portType.rawValue)) out \(s.currentRoute.outputs.map(\.portType.rawValue)); input format \(inFormat)")
+        guard inFormat.sampleRate > 0, let converter = AVAudioConverter(from: inFormat, to: micFormat) else { throw EllieError.setup("no converter for the microphone format") }
+        let out = micFormat
+        let counter = Diag.Counter()
+        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { buf, _ in
+            if counter.first() { Diag.log("first mic buffer: \(buf.frameLength) frames") }
+            let samples = Self.convert(buf, converter, out)
+            counter.tick(frames: Int(buf.frameLength), converted: samples?.count ?? -1, peak: samples.map { $0.reduce(0) { max($0, abs($1)) } } ?? 0)
+            if let samples { cont.yield(samples) }
+        }
+    }
+
+    /// iOS stopped the engine to reconfigure it: reconnect the microphone and start again.
+    private func restartAfterChange() {
+        guard frames != nil else { return }  // the conversation has ended
+        do {
+            try installMicTap()
+            engine.prepare()
+            try engine.start()
+            Diag.log("engine restarted after a configuration change, running \(engine.isRunning)")
+        } catch {
+            Diag.log("restart failed: \(error)")
+            phase = .failed("The microphone stopped: \(error.localizedDescription)")
+        }
+    }
+
+    private func startPipeline() {
+        guard let input, let asr = VoiceModels.shared.asr, let st = VoiceModels.shared.smartTurn else {
+            Diag.log("pipeline not started: input \(input != nil) asr \(VoiceModels.shared.asr != nil) smartTurn \(VoiceModels.shared.smartTurn != nil)")
+            phase = .failed("Speech recognition isn't ready. Close and try again.")
+            return
+        }
+        pipeline = Task { [weak self] in
+            let vad: SileroVad
+            do { vad = try SileroVad() } catch { self?.phase = .failed("Voice detection failed to load"); return }
+            await asr.reset()
+            var policy = TurnPolicy(Rules())
+            var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
+            var text = "", speechRun = 0, overRun = 0
+            for await samples in input {
+                guard let self else { return }
+                pending += samples
+                while pending.count >= 512 {
+                    let frame = Array(pending.prefix(512))
+                    pending.removeFirst(512)
+                    let audio = self.muted ? [Float](repeating: 0, count: 512) : frame
+                    self.recorder?.mic(audio)
+                    let speech = !self.muted && ((try? vad.probability(audio[...])) ?? 0) >= 0.5
+                    speechRun = speech ? speechRun + 1 : 0
+                    if self.phase == .listening || self.phase == .hearing { self.level = min(1, Self.rms(audio) * 12) }
+                    ring += audio
+                    if ring.count > 2 * SmartTurn.samples { ring.removeFirst(ring.count - SmartTurn.samples) }
+                    chunk += audio
+                    if chunk.count >= 2560 {
+                        _ = try? await asr.process(audioBuffer: pcm16k(chunk))
+                        chunk.removeAll(keepingCapacity: true)
+                        text = await asr.getPartialTranscript()
+                        if !text.isEmpty { self.partial = text }
+                    }
+                    // About 100 ms of speech while Ellie talks or thinks: the person has taken the floor.
+                    // While Ellie talks, her own voice leaks through the loudspeaker past echo cancellation and
+                    // fools the voice detector for ~100 ms at a time. Only about 300 ms of speech that is also
+                    // louder than her playback counts as the person taking the floor; a brief dip doesn't reset it.
+                    if self.phase == .speaking {
+                        let floor = max(0.12, self.echoRms * 2.5)
+                        let peak = audio.reduce(0) { max($0, abs($1)) }
+                        overRun = speech && peak > floor ? overRun + 1 : max(0, overRun - 1)
+                        if overRun == 10 {
+                            Diag.log(String(format: "barge-in: peak %.3f over floor %.3f", peak, floor))
+                            self.personSpoke()
+                        }
+                    } else {
+                        overRun = 0
+                        if speechRun == 3 { self.personSpoke() }
+                    }
+                    if speech { self.lastVoiced = Date() }
+                    if self.phase == .listening && speech { self.phase = .hearing }
+                    let prob = policy.wantsCheck && !speech ? try? st.probability(ring[...]) : nil
+                    let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
+                    if let e = policy.frame(speech: speech, ms: 32, prob: prob, transcript: text), e.phase == .hardEnd {
+                        // Feed the last partial chunk before deciding the turn was empty.
+                        if !chunk.isEmpty {
+                            _ = try? await asr.process(audioBuffer: pcm16k(chunk))
+                            chunk.removeAll(keepingCapacity: true)
+                            text = await asr.getPartialTranscript()
+                        }
+                        let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
+                        let silence = Int(Date().timeIntervalSince(self.lastVoiced) * 1000)
+                        Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters")
+                        if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.endOfTurn(words) }
+                        else if self.phase == .hearing { self.phase = .listening }
+                        policy = TurnPolicy(Rules())
+                        await asr.reset()
+                        text = ""
+                        ring.removeAll(keepingCapacity: true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The person started talking: stop Ellie mid-sentence, or withdraw the turn she is still thinking about.
+    private func personSpoke() {
+        switch phase {
+        case .speaking:
+            let said = playedSoFar()
+            stopSpeaking()
+            if let id = speakingCaption, let i = captions.firstIndex(where: { $0.id == id }) {
+                captions[i].text = said.isEmpty ? "[interrupted before speaking]" : said + " [interrupted]"
+                recorder?.event("interrupted", captions[i].text)
+            }
+            speakingCaption = nil
+            pendingText = ""
+            phase = .hearing
+            haptic(.light)
+        case .thinking:
+            request?.cancel()  // the next end of turn sends the earlier words plus the new ones
+            stopSpeaking()     // a filler may be playing
+            phase = .hearing
+        default:
+            break
+        }
+    }
+
+    private func stopSpeaking() {
+        speech?.cancel()
+        // Only what actually played goes into the recording.
+        if let now = playerTime(), let head = scheduled.first, let at = head.recordAt {
+            let n = Int(min(max(0, now - head.start), Int64(head.samples.count)))
+            if n > 0 { recorder?.ellie(Array(head.samples.prefix(n)), at: at) }
+        }
+        player.stop()
+        queuedBuffers = 0
+        scheduled = []
+        scheduledEnd = 0
+        echoRms = 0
+    }
+
+    /// Debugging from the Mac (--echo-test): Ellie speaks a ~10 s reply five times with nobody talking, and the log
+    /// says whether each finished or was cut off by her own echo.
+    private func echoTest() {
+        let reply = "Here is a longer answer, so you can hear how it flows. The river starts high in the hills, where snow melts in spring. It runs past small towns and old stone bridges. By summer it is wide and slow, and people swim in it on warm evenings. That is the whole story."
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            for i in 1...5 {
+                guard let self, self.frames != nil else { return }
+                self.captions.append(Caption(fromEllie: true, text: reply))
+                let t = Date()
+                self.say(reply)
+                while self.phase == .speaking || self.phase == .thinking { try? await Task.sleep(for: .milliseconds(100)) }
+                let full = self.captions.last?.text == reply
+                Diag.log("echo test \(i): \(full ? "finished" : "interrupted") after \(Int(Date().timeIntervalSince(t) * 1000)) ms")
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func playerTime() -> Int64? {
+        guard let t = player.lastRenderTime, let p = player.playerTime(forNodeTime: t) else { return nil }
+        return p.sampleTime
+    }
+
+    /// The reply as far as the person heard it: finished sentences, plus the words of the current one in proportion.
+    private func playedSoFar() -> String {
+        var parts = heard
+        if let now = playerTime(), let head = scheduled.first, !head.text.isEmpty, now > head.start {
+            let frac = Double(now - head.start) / Double(head.samples.count)
+            let words = head.text.split(separator: " ")
+            let k = Int((frac * Double(words.count)).rounded(.down))
+            if k > 0 { parts.append(words.prefix(k).joined(separator: " ")) }
+        }
+        return parts.joined(separator: " ")
+    }
+
+    // MARK: Ellie
+
+    private func endOfTurn(_ words: String) {
+        haptic(.soft)
+        partial = ""
+        if !pendingText.isEmpty, let i = captions.lastIndex(where: { !$0.fromEllie }) { captions[i].text = words }
+        else { captions.append(Caption(fromEllie: false, text: words)) }
+        pendingText = words
+        recorder?.event("person", words)
+        phase = .thinking
+        turnCount += 1
+        let requestId = "ios-\(Int(started.timeIntervalSince1970))-\(turnCount)"
+        let asked = Date()
+        let history = Array(captions.dropLast()).filter { !$0.failed }  // the last caption is this turn's own words
+        request = Task { [weak self] in
+            // A thinking sound only if the answer is slow, and not every time.
+            let filler = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let self, !Task.isCancelled, self.phase == .thinking else { return }
+                if let f = self.picker.pick(answerReadyMs: nil, using: &self.rng), let s = VoiceModels.shared.fillers[f] { self.play(s) }
+            }
+            defer { filler.cancel() }
+            guard let settings = self?.settings else { return }
+            do {
+                Diag.log("asking (\(words.count) characters)")
+                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history)
+                guard let self, !Task.isCancelled else { return }
+                self.recorder?.event("ellie", reply, ms: Date().timeIntervalSince(asked) * 1000)
+                Diag.log("reply after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
+                self.pendingText = ""
+                self.captions.append(Caption(fromEllie: true, text: reply))
+                self.say(reply)
+            } catch {
+                guard let self, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+                Diag.log("ask failed: \(error)")
+                let message = (error as? EllieError)?.spoken ?? "I couldn't reach Ellie. \(error.localizedDescription)"
+                let detail = (error as? EllieError)?.detail
+                self.recorder?.event("failed", detail.map { "\(message) (\($0))" } ?? message)
+                self.pendingText = ""
+                self.captions.append(Caption(fromEllie: true, text: detail.map { "\(message)\n\($0)" } ?? message, failed: true))
+                self.haptic(.heavy)
+                self.say(message)
+            }
+        }
+    }
+
+    private func say(_ text: String) {
+        guard let tts = VoiceModels.shared.tts else {
+            // The voice is still loading: wait for it, then say this.
+            phase = .thinking
+            speech = Task { [weak self] in
+                guard await VoiceModels.shared.voice() != nil, !Task.isCancelled else { return }
+                self?.say(text)
+            }
+            return
+        }
+        stopSpeaking()  // a filler that is still playing gives way to the answer
+        phase = .speaking
+        heard = []
+        speakingCaption = captions.last(where: { $0.fromEllie })?.id
+        speech = Task { [weak self] in
+            for sentence in Self.sentences(Self.speakable(text)) {
+                guard !Task.isCancelled else { return }
+                guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) else { continue }
+                guard let self, !Task.isCancelled else { return }
+                self.play(r.samples, text: sentence)
+            }
+        }
+        Task { [weak self] in
+            await self?.speech?.value
+            self?.finishIfDone()
+        }
+    }
+
+    private func play(_ samples: [Float], text: String = "") {
+        guard !samples.isEmpty, let buf = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
+        buf.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
+        // Where this buffer will start on the player's clock, and on the recording's (16 kHz, mic timeline).
+        let now = playerTime() ?? 0
+        let start = max(scheduledEnd, now)
+        scheduledEnd = start + Int64(samples.count)
+        let recordAt = recorder.map { $0.micPosition + Int(Double(start - now) * 16 / 24) }
+        let item = Scheduled(samples: samples, text: text, start: start, recordAt: recordAt)
+        scheduled.append(item)
+        queuedBuffers += 1
+        let loud = min(1, Self.rms(samples) * 6)
+        echoRms = max(echoRms, Self.rms(samples))
+        player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let i = self.scheduled.firstIndex(where: { $0.id == item.id }) else { return }
+                // Played to the end: it goes into the recording and counts as heard.
+                self.scheduled.remove(at: i)
+                if let at = item.recordAt { self.recorder?.ellie(item.samples, at: at) }
+                if !item.text.isEmpty { self.heard.append(item.text) }
+                self.echoRms = self.scheduled.map { Self.rms($0.samples) }.max() ?? 0
+                self.queuedBuffers = max(0, self.queuedBuffers - 1)
+                self.finishIfDone()
+            }
+        }
+        if let since = awaitingFirstAudio, !text.isEmpty {
+            // Approximate: the buffer starts (start - now) samples from now.
+            let lead = Double(start - now) / 24_000
+            Diag.log("first reply audio \(Int((Date().timeIntervalSince(since) + lead) * 1000)) ms after the end of speech")
+            awaitingFirstAudio = nil
+        }
+        if phase == .speaking { level = loud }
+        if !player.isPlaying { player.play() }
+    }
+
+    /// Back to listening once the last sentence is synthesized and played.
+    private func finishIfDone() {
+        guard phase == .speaking, queuedBuffers == 0, let s = speech, !s.isCancelled else { return }
+        Task { [weak self] in
+            await s.value
+            guard let self, self.phase == .speaking, self.queuedBuffers == 0 else { return }
+            self.phase = self.muted ? .muted : .listening
+            self.level = 0
+        }
+    }
+
+    // MARK: helpers
+
+    private func haptic(_ s: UIImpactFeedbackGenerator.FeedbackStyle) { UIImpactFeedbackGenerator(style: s).impactOccurred() }
+
+    nonisolated static func rms(_ x: [Float]) -> Float {
+        guard !x.isEmpty else { return 0 }
+        return (x.reduce(0) { $0 + $1 * $1 } / Float(x.count)).squareRoot()
+    }
+
+    /// Links, code and markdown are for reading, not saying.
+    nonisolated static func speakable(_ text: String) -> String {
+        text.replacingOccurrences(of: #"https?://\S+"#, with: "the link in WhatsApp", options: .regularExpression)
+            .replacingOccurrences(of: #"[*_`#>]"#, with: "", options: .regularExpression)
+    }
+
+    nonisolated static func sentences(_ text: String) -> [String] {
+        var out: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { s, _, _, _ in
+            if let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out.append(s) }
+        }
+        return out.isEmpty ? [text] : out
+    }
+}
+
+
+/// A small on-device log for debugging (Library/Caches/diag.log): formats, counts, phases and errors. Never audio
+/// and never words.
+enum Diag {
+    private static let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("diag.log")
+    private static let queue = DispatchQueue(label: "diag")
+    static func log(_ line: String) {
+        let stamp = Date().formatted(.iso8601.time(includingFractionalSeconds: true))
+        queue.async {
+            let data = Data("\(stamp) \(line)\n".utf8)
+            if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+            else { try? data.write(to: url) }
+        }
+    }
+
+    /// Tap callbacks, summarized every 2 seconds.
+    final class Counter: @unchecked Sendable {
+        private var buffers = 0, frames = 0, converted = 0, failed = 0, peak: Float = 0, last = Date()
+        private let lock = NSLock()
+        private var seen = false
+        func first() -> Bool { lock.lock(); defer { lock.unlock() }; if seen { return false }; seen = true; return true }
+        func tick(frames f: Int, converted c: Int, peak p: Float) {
+            lock.lock(); defer { lock.unlock() }
+            buffers += 1; frames += f; if c < 0 { failed += 1 } else { converted += c }; peak = max(peak, p)
+            if Date().timeIntervalSince(last) >= 2 {
+                Diag.log("mic: \(buffers) buffers, \(frames) frames in, \(converted) samples out, \(failed) failed conversions, peak \(String(format: "%.3f", peak))")
+                buffers = 0; frames = 0; converted = 0; failed = 0; peak = 0; last = Date()
+            }
+        }
+    }
+}

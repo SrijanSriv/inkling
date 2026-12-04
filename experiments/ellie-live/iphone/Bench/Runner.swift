@@ -70,6 +70,12 @@ final class Runner: ObservableObject {
             let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: dir.appendingPathComponent("manifest.json")))
             let audio = try manifest.turns.map { try Self.samples(dir.appendingPathComponent($0.file)) }
             say("\(audio.count) turns loaded")
+            if !ProcessInfo.processInfo.arguments.contains("--asr-tts") {  // default: the turn-taking stage only
+                let docs = out.deletingLastPathComponent().appendingPathComponent("iphone-turn.json")
+                await TurnBench(say: say).run(turns: manifest.turns, audio: audio, out: docs)
+                say("turn bench done")
+                return
+            }
             for chunk in [StreamingChunkSize.ms160, .ms320] {
                 for debounce in [320, 640, 1280] {
                     do {
@@ -154,7 +160,7 @@ final class Runner: ObservableObject {
                       thermalAfter: Self.thermal())
     }
 
-    private func say(_ s: String) {
+    func say(_ s: String) {
         log.append(s)
         print(s)
     }
