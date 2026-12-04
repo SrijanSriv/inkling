@@ -24,8 +24,9 @@ async function fixture(overrides = {}) {
   let automaticMarks = overrides.automaticMarks ?? true;
   const attempt = { id: 'C1-synthetic', job: 'C1', owner: 'synthetic', nonce, to: '+12025550102', goal: 'Synthetic local transport',
     opening: 'Hello.', kind: 'task', speech: 'local', maxSeconds: 60, startedAt: Date.now(), reserved: 1,
-    progress: { state: 'bound', sid: callSid, status: 'in-progress' }, cancelRequested: false, lastSequence: -1 };
+    progress: { state: 'bound', sid: callSid, status: 'in-progress' }, cancelRequested: false, lastSequence: -1, ...overrides.attempt };
   const dialogue = {
+    acceptsSpeech: () => true,
     prompt: async (text, warning) => { prompts.push({ text, warning }); return { say: 'The synthetic reply.', end: false, notes: '' }; },
     digit: async digit => { keypad.push(digit); }, pause: () => { paused++; }, interrupt: () => { interrupted++; },
     close: () => { closed++; return 'Synthetic notes.'; }, ...overrides.dialogue,
@@ -65,6 +66,34 @@ async function fixture(overrides = {}) {
 }
 const checks = [];
 async function check(name, run) { await run(); checks.push(name); console.log(`PASS ${name}`); }
+
+await check('speech before private unlock cannot cancel the greeting or trigger transcription', async () => {
+  const f = await fixture({ dialogue: { acceptsSpeech: () => false }, options: {
+    synthesize: async function* () { await sleep(100); yield pcm(0.2); },
+  } });
+  try {
+    f.connect(); f.start(); f.media(Buffer.alloc(160 * 15, 0x80).subarray(0,1600));
+    await waitFor(() => f.messages.some(m => m.event === 'mark'));
+    assert.equal(f.counts().interrupted, 0); assert.equal(f.counts().paused, 0);
+    assert.equal(f.transcriptions.length, 0); assert(f.messages.some(m => m.event === 'media'));
+  } finally { await f.close(); }
+});
+
+await check('spoken messages ignore incoming speech and end only after acknowledged playback', async () => {
+  const f = await fixture({ attempt: { kind: 'announcement' }, automaticMarks: false, dialogue: { acceptsSpeech: () => false } });
+  try {
+    f.connect(); f.start(); await waitFor(() => f.messages.some(m => m.event === 'mark'));
+    assert.equal(f.summaries.length, 0);
+    f.media(Buffer.alloc(1600, 0x80));
+    f.send({ event: 'dtmf', dtmf: { track: 'inbound', digit: '7' } });
+    f.ack(f.messages.find(m => m.event === 'mark').mark.name);
+    await waitFor(() => f.summaries.length);
+    assert.match(f.summaries[0], /acknowledged playback/);
+    assert.match(f.summaries[0], /320 bytes sent; 1 playback segments acknowledged; 0 speech interruptions/);
+    assert.equal(f.prompts.length, 0); assert.equal(f.transcriptions.length, 0);
+    assert.equal(f.keypad.length, 0);
+  } finally { await f.close(); }
+});
 
 await check('documented start binds exact call and streams raw paced mu-law', async () => {
   const f = await fixture();

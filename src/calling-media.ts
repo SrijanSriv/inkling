@@ -71,6 +71,7 @@ export function attachLocalCall(ws: WebSocket, options: LocalCallOptions): void 
   let dialogue: CallDialogue | undefined, controller: AbortController | undefined, pending: PendingUtterance | undefined;
   let opening = false, windowAt = Date.now(), windowEvents = 0, windowBytes = 0, windowAudio = 0, totalEvents = 0;
   let digitWindowAt = Date.now(), windowDigits = 0;
+  let audioSent = 0, audioAcknowledged = 0, speechInterruptions = 0;
   const digits: string[] = [], marks = new Map<string, PlaybackMark>(), clearedMarks = new Set<string>();
   const finish = (reason = "") => {
     if (phase === "closed") return;
@@ -83,7 +84,8 @@ export function attachLocalCall(ws: WebSocket, options: LocalCallOptions): void 
     marks.clear(); clearedMarks.clear();
     let summary = "The local call conversation was not established.";
     try { if (dialogue) summary = dialogue.close(); } catch { summary = "The local call ended without complete conversation notes."; }
-    try { options.finished([summary, reason].filter(Boolean).join(" ").slice(0, 3500)); } catch { /* The owning worker reconciles the carrier separately. */ }
+    const delivery = `Local audio: ${audioSent} bytes sent; ${audioAcknowledged} playback segments acknowledged; ${speechInterruptions} speech interruptions. Recipient hearing is unverified.`;
+    try { options.finished([summary, reason, delivery].filter(Boolean).join(" ").slice(0, 3500)); } catch { /* The owning worker reconciles the carrier separately. */ }
     if (ws.readyState === WebSocket.OPEN) ws.close();
     const terminate = setTimeout(() => { if (ws.readyState !== WebSocket.CLOSED) ws.terminate(); }, 1000); terminate.unref();
   };
@@ -107,7 +109,7 @@ export function attachLocalCall(ws: WebSocket, options: LocalCallOptions): void 
     lastActivity = Date.now();
   };
   const vad = new PhoneVad({
-    speech: () => { try { interrupt(); } catch { finish("Telephone interruption failed."); } },
+    speech: () => { speechInterruptions++; try { interrupt(); } catch { finish("Telephone interruption failed."); } },
     utterance: (audio: Buffer) => {
       if (phase !== "running") { audio.fill(0); return; }
       if (!audio.length || audio.length > 120000 || pending) { audio.fill(0); finish("Telephone speech exceeded its queue limit."); return; }
@@ -133,6 +135,7 @@ export function attachLocalCall(ws: WebSocket, options: LocalCallOptions): void 
     const mark = marks.get(name);
     if (!mark || mark.generation !== generation) throw new Error("Unrecognised playback acknowledgement");
     marks.delete(name); clearTimeout(mark.timer); lastActivity = Date.now(); mark.resolve();
+    audioAcknowledged++;
   };
   const playSegment = async (audio: Buffer, current: number, signal: AbortSignal) => {
     cancelled(signal);
@@ -142,6 +145,7 @@ export function attachLocalCall(ws: WebSocket, options: LocalCallOptions): void 
       if (generation !== current) throw aborted();
       const frame = audio.subarray(offset, offset + 160);
       send({ event: "media", streamSid, media: { payload: frame.toString("base64") } });
+      audioSent += frame.length;
       await delay(frame.length / 8, signal);
     }
     cancelled(signal);
@@ -200,7 +204,9 @@ export function attachLocalCall(ws: WebSocket, options: LocalCallOptions): void 
         jobTimer = setTimeout(() => finish("Local speech did not complete within the telephone deadline."), 75000);
         try {
           if (opening) {
-            opening = false; await speak(attempt.opening, current, signal); continue;
+            opening = false; await speak(attempt.opening, current, signal);
+            if (attempt.kind === "announcement") { finish("The carrier acknowledged playback of the approved message."); return; }
+            continue;
           }
           const digit = digits.shift();
           const utterance = digit === undefined ? pending : undefined;
@@ -265,12 +271,13 @@ export function attachLocalCall(ws: WebSocket, options: LocalCallOptions): void 
             if (message.media.chunk !== mediaChunk + 1 || gap < -1 || gap > (mediaChunk ? 80 : 1000) || timestamp > now - started + 2000
               || (windowAudio += audio.length) > 24000) throw new Error("Discontinuous telephone audio");
             mediaChunk = message.media.chunk; timestampEnd = timestamp + audio.length / 8;
-            vad.push(audio);
+            if (dialogue?.acceptsSpeech()) vad.push(audio);
           } finally { audio.fill(0); }
           return;
         }
         case "mark": acknowledge(message.mark.name); return;
         case "dtmf": {
+          if (attempt.kind === "announcement") return;
           if (now - digitWindowAt >= 1000) { digitWindowAt = now; windowDigits = 0; }
           if (++windowDigits > 12 || digits.length >= 16) throw new Error("Telephone keypad exceeded its limit");
           interrupt(); vad.reset(); digits.push(message.dtmf.digit); void drain(); return;

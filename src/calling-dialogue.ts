@@ -4,6 +4,7 @@ import type { CallAttempt } from "./calling.js";
 import { ownerCallRequest } from "./calling-owner.js";
 
 export interface CallDialogue {
+  acceptsSpeech(): boolean;
   prompt(text: string, warning?: string): Promise<PhoneTurn | undefined>;
   pause(): void;
   interrupt(heard?: string): void;
@@ -22,6 +23,7 @@ class PersonalCall implements CallDialogue {
     void this.ready.catch(() => {});
   }
   private identity() { return { actor: this.attempt.owner, nonce: this.attempt.nonce, session: this.session }; }
+  acceptsSpeech() { return this.unlocked && !this.closed; }
   pause() { this.generation++; this.controller?.abort(); }
   interrupt() { this.pause(); }
   async digit(digit: string): Promise<PhoneTurn | undefined> {
@@ -55,7 +57,10 @@ class PersonalCall implements CallDialogue {
 
 export function callDialogue(attempt: CallAttempt, session: string, model?: PhoneModel): CallDialogue {
   if (attempt.kind === "personal") return new PersonalCall(attempt, session);
+  if (attempt.kind === "announcement") return { acceptsSpeech: () => false, prompt: async () => undefined,
+    digit: async () => undefined, pause: () => {}, interrupt: () => {},
+    close: () => "Spoken-message call ended. This does not confirm the recipient heard it." };
   const conversation = new PhoneConversation(attempt, model);
-  return { prompt: (text, warning) => warning ? Promise.resolve({ say: "Could you repeat that in a shorter sentence?", end: false, notes: "Recognition was uncertain; no task action was inferred." }) : conversation.prompt(text),
+  return { acceptsSpeech: () => true, prompt: (text, warning) => warning ? Promise.resolve({ say: "Could you repeat that in a shorter sentence?", end: false, notes: "Recognition was uncertain; no task action was inferred." }) : conversation.prompt(text),
     pause: () => conversation.pause(), interrupt: heard => conversation.interrupt(heard), close: () => conversation.close(), digit: async () => undefined };
 }

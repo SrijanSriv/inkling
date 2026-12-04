@@ -7,6 +7,7 @@ const instant = z.number().finite().nonnegative();
 export const callSpeech = z.enum(["local", "cloud"]);
 export type CallSpeech = z.infer<typeof callSpeech>;
 export const callPlan = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("announcement"), speech: callSpeech, text: z.string().trim().min(1).max(600).regex(/^[^<>{}`]*$/), maxSeconds: z.number().int().min(30).max(120) }),
   z.object({ kind: z.literal("personal"), speech: callSpeech, goal: z.string().trim().min(1).max(1500), maxSeconds: z.number().int().min(30).max(600) }),
   z.object({ kind: z.literal("task"), speech: callSpeech, to: phoneNumber, goal: z.string().trim().min(1).max(1500), maxSeconds: z.number().int().min(30).max(600) }),
   z.object({ kind: z.literal("reminder"), speech: callSpeech, goal: z.string().trim().min(1).max(1500), when: z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/), repeat: z.enum(["none", "daily", "weekdays", "weekly"]), maxSeconds: z.number().int().min(30).max(120) }),

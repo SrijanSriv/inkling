@@ -39,6 +39,9 @@ export function toolFailed(result: ToolResult): boolean {
 
 /** An unrelated successful tool (e.g. a poll or a note) cannot back a reminder or playback claim. */
 export function unsupportedActionClaim(text: string, results: ToolResult[], request = ""): string | undefined {
+  if (/\bC[1-9]\d*\b/i.test(text) && /\b(?:reply|type|say|send)\b[^.!?\n]{0,40}\b(?:yes|approve|confirm)\b|\b(?:approve|confirm)\s+(?:call\s+)?C[1-9]\d*\b|\byes\s+(?:and\s+)?C[1-9]\d*\b/i.test(text)) {
+    return "I haven't shown a new call preview here. Ask me to prepare the call again; approve only the full preview I actually send.";
+  }
   const succeeded = results.filter((result) => !toolFailed(result));
   if (/\b(?:i(?:'ve| have| just)? (?:called|dialed|dialled)|(?:calling|dialing|dialling) (?:them|him|her|you|now)|call (?:is |has )?(?:connected|completed))\b|^\s*(?:called|dialed|dialled)\b/i.test(text)
     && !/\b(?:not|couldn't|cannot|can't|wasn't|was not)\b/i.test(text)) {

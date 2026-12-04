@@ -137,9 +137,9 @@ try {
       ratePerMinute: .2, relayRatePerMinute: .07, perCallBudget: 1, dailyBudget: 2, countryPrefixes: ['1'] });
     const provider = { create: async () => { throw new Error('Must not dial'); }, stop: async () => {}, lookup: async () => { throw new Error(); } };
     const calls = new Calling(settings, path.join(scratch, 'other.sealed'), provider, () => user);
-    await assert.rejects(calls.handle({ action: 'prepare', actor: user.id, requestId: 'missing-mode', plan: { kind: 'personal', goal: 'Talk with Ellie', maxSeconds: 60 } }));
-    await assert.rejects(calls.handle({ action: 'prepare', actor: user.id, requestId: 'local', plan: { kind: 'personal', speech: 'local', goal: 'Talk with Ellie', maxSeconds: 60 } }), /not configured/);
-    const p = await calls.handle({ action: 'prepare', actor: user.id, requestId: 'cloud', plan: { kind: 'personal', speech: 'cloud', goal: 'Talk with Ellie', maxSeconds: 60 } });
+    await assert.rejects(calls.handle({ action: 'prepare', actor: user.id, requestId: 'missing-mode', plan: { kind: 'personal', goal: 'Talk with Ellie', maxSeconds: 120 } }));
+    await assert.rejects(calls.handle({ action: 'prepare', actor: user.id, requestId: 'local', plan: { kind: 'personal', speech: 'local', goal: 'Talk with Ellie', maxSeconds: 120 } }), /not configured/);
+    const p = await calls.handle({ action: 'prepare', actor: user.id, requestId: 'cloud', plan: { kind: 'personal', speech: 'cloud', goal: 'Talk with Ellie', maxSeconds: 120 } });
     assert.match(p.text, /Cloud speech/); assert.match(p.text, /keypad/); assert.match(p.text, new RegExp(user.phone));
   });
   await check('phone origin uses normal owner context but cannot offer typed-only capabilities', async () => {

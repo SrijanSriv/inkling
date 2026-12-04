@@ -10,21 +10,29 @@ Each new calling request must choose its speech flow explicitly. For example:
 
 - "Call me using local speech for a personal Ellie conversation."
 - "Call me using cloud speech to talk about my day."
+- "Call me using local speech and tell me about India in 20 words."
 - "Call this office using local speech and ask when they close: +12025550102."
 - "Call that number using Twilio speech and ask about the appointment."
 
 Local speech uses the existing private speech gateway for transcription and Kokoro output.
 Twilio carries the phone audio through bidirectional Media Streams. Conversation reasoning still uses the configured AI provider.
-Cloud speech uses Twilio ConversationRelay for transcription and voice output.
+Cloud conversations use Twilio ConversationRelay for transcription and voice output.
 The exact preview states the chosen flow. Changing it requires a new preview and approval.
 An unavailable local service never silently switches to cloud speech.
 
+Short owner readouts use a spoken-message call: the exact message is composed before approval,
+shown in the preview, read immediately after answer, and followed by hangup. There is no code,
+listening, private context, or in-call model. Local readouts use Kokoro; cloud readouts use Twilio
+text-to-speech (English or Hindi locales). Anyone answering, including voicemail, may hear the approved text.
+
 Personal calls target the current owner's registered number, selected by code.
+They need at least 120 seconds to leave time for verification and conversation.
 After answering, enter the eight-digit code sent to the owner's private WhatsApp on the call keypad, then press `#`.
 The code expires after 90 seconds and three wrong entries end verification.
 Only then can the call use the owner's normal encrypted history, notes, and voice-safe tools through the existing assistant queue.
 The code never enters model context or chat history. Hangup, restart, or owner-access changes revoke the session.
 Speaking "yes" cannot approve outgoing messages, invites, payments, access changes, or another call.
+Speech before verification cannot cancel the local greeting or enter transcription.
 
 Calls to other people remain limited to the approved task and facts in the preview, in either speech flow.
 They have no owner history, connected inbox, or tools, even if the other person claims to be the owner.

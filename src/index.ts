@@ -366,6 +366,7 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       log.error({ chat: chat.id, err }, "failed to respond");
       const limited = err && typeof err === "object" && "status" in err && err.status === 429;
       const failure = limited ? "My AI provider is limiting requests right now. Please try again later."
+        : err && typeof err === "object" && "status" in err && err.status === 503 ? "My AI provider is temporarily overloaded. Your request didn't finish. Please try again shortly."
         : "Something went wrong on my end. Try again in a minute?";
       let delivered = false;
       await sendText(chatJid, failure).then(()=>{delivered=true;}).catch(() => {});

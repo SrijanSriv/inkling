@@ -4,8 +4,10 @@ import { CallRejected, type CallAttempt, type CallIdentity, type CallProvider, t
 import type { CallingSettings } from "./calling-types.js";
 import { localCallReady } from "./calling-speech.js";
 import { ownerCallRequest } from "./calling-owner.js";
+import { speechText } from "./speech-gateway.js";
 
 const status = z.enum(["queued", "initiated", "ringing", "in-progress", "completed", "busy", "failed", "no-answer", "canceled"]);
+const spokenLanguage = z.enum(["en-US", "en-GB", "en-IN", "hi-IN"]);
 export class TwilioCalls implements CallProvider {
   private client;
   readonly origin: string;
@@ -24,12 +26,16 @@ export class TwilioCalls implements CallProvider {
     if (balance.currency.toUpperCase() !== "USD") throw new Error("Calling allowances currently require a USD-billed Twilio account.");
   }
   async create(attempt: CallAttempt): Promise<{ sid: string; status: CarrierStatus }> {
+    if (attempt.kind === "announcement" && attempt.speech === "cloud" && !spokenLanguage.safeParse(this.settings.language).success) {
+      throw new CallRejected("Cloud spoken-message calls currently support English or Hindi locales only. No call was started.");
+    }
     if (attempt.kind === "personal") {
       try { if ((await ownerCallRequest({ action: "health" })).state !== "ready") throw new Error(); }
       catch { throw new CallRejected("The owner's assistant is unavailable. No call was started."); }
     }
     if (attempt.speech === "local") {
       if (!this.settings.localSpeech) throw new CallRejected("Local phone speech is disabled.");
+      if (!speechText(attempt.opening)) throw new CallRejected("The approved opening cannot be spoken faithfully by the configured local voice. No call was started.");
       await localCallReady();
     }
     try {
@@ -60,6 +66,9 @@ export class TwilioCalls implements CallProvider {
   }
   twiml(attempt: CallAttempt): string {
     const xml = new twilio.twiml.VoiceResponse();
+    if (attempt.kind === "announcement" && attempt.speech === "cloud") {
+      xml.say({ language: spokenLanguage.parse(this.settings.language) }, attempt.opening); xml.hangup(); return xml.toString();
+    }
     if (attempt.speech === "local") {
       xml.connect({ action: this.endpoint(attempt, "end"), method: "POST" }).stream({ url: this.endpoint(attempt, "media") })
         .parameter({ name: "attempt", value: attempt.nonce });
@@ -68,7 +77,7 @@ export class TwilioCalls implements CallProvider {
     const relay = xml.connect({ action: this.endpoint(attempt, "end"), method: "POST" }).conversationRelay({
       url: this.endpoint(attempt, "relay"), welcomeGreeting: attempt.opening, language: this.settings.language,
       interruptible: "speech", preemptible: true, applicationReconnect: false,
-      ...(attempt.kind === "personal" ? { dtmfDetection: true } : {}),
+      ...(attempt.kind === "personal" ? { dtmfDetection: true, welcomeGreetingInterruptible: "none" } : {}),
     });
     relay.parameter({ name: "attempt", value: attempt.nonce });
     xml.hangup(); return xml.toString();

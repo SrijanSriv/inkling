@@ -69,8 +69,22 @@ const identity = to => ({ accountSid: settings.accountSid, from: settings.from, 
 async function check(name, run) { await run(); results.push(name); console.log(`PASS ${name}`); }
 
 try {
+  await check('short owner readouts use exact approved speech without private context or a code', async () => {
+    const f = fixture(), p = await f.prepare({ kind: 'announcement', text: 'India is a diverse country.', maxSeconds: 30 });
+    assert.match(p.text, /No code, private history, listening or tools/); assert.match(p.text, /India is a diverse country/);
+    await f.shown(p.id); await f.approve(p.id); await settle();
+    const a = f.created[0]; assert.equal(a.to, '+' + owner.phone); assert.equal(a.kind, 'announcement');
+    const transport = new TwilioCalls(settings), cloud = transport.twiml(a), local = transport.twiml({ ...a, speech: 'local' });
+    assert.match(cloud, /<Say/); assert.match(cloud, /India is a diverse country/); assert.match(cloud, /<Hangup/);
+    assert.doesNotMatch(cloud, /ConversationRelay|code|Stream/); assert.match(local, /<Stream/); assert.doesNotMatch(local, /<Say/);
+    f.calls.connect(a.nonce, identity(a.to), 'message-session');
+    assert.equal((await f.handle({ action: 'session', nonce: a.nonce, session: 'message-session' })).ok, false);
+    await assert.rejects(f.prepare({ kind: 'personal', goal: 'Talk', maxSeconds: 30 }), /at least 120 seconds/);
+    assert.match(unsupportedActionClaim('Type yes and C4 for local speech.', []), /haven't shown a new call preview/);
+    assert.equal(unsupportedActionClaim('C4: call completed; carrier completion does not confirm success.', []), undefined);
+  });
   await check('personal context requires its live bound owner call and current number', async () => {
-    const f = fixture(), p = await f.prepare({ kind: 'personal', speech: 'cloud', goal: 'Talk with Ellie', maxSeconds: 60 });
+    const f = fixture(), p = await f.prepare({ kind: 'personal', speech: 'cloud', goal: 'Talk with Ellie', maxSeconds: 120 });
     await f.shown(p.id); await f.approve(p.id); await settle();
     const a = f.created[0], session = 'personal-session';
     const access = extra => f.handle({ action: 'session', nonce: a.nonce, session, ...extra });
@@ -129,7 +143,8 @@ try {
     await assert.rejects(f.approve(p.id), /expired/); assert.equal(f.created.length, 0);
     const g = fixture(), q = await g.prepare(); await g.shown(q.id);
     const changed = new Calling({ ...g.configured, dailyBudget: 3 }, g.file, g.provider, () => owner, g.now);
-    await assert.rejects(changed.handle({ action: 'approve', actor: owner.id, id: q.id, evidence: g.evidence() }), /settings changed/);
+    assert.equal((await changed.handle({ action: 'approve', actor: owner.id, id: q.id, evidence: g.evidence() })).ok, false);
+    assert.equal(JSON.parse(unseal(fs.readFileSync(g.file, 'utf8'))).jobs[0].phase.state, 'cancelled');
   });
   await check('signed callback wins races and terminal status never regresses', async () => {
     let release;
