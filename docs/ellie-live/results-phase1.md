@@ -93,4 +93,16 @@ Source: `cascade-2026-12-04.json`.
 
 ## Lead-in test
 
-Running. This section gets its numbers when `leadin-2026-12-04/results.json` is complete.
+The test forced "Okay, I have it." before each result. It used the same seed and prompts as the injection run, 20 trials per condition.
+
+| Condition | Content correct, no lead-in | Content correct, lead-in | Fisher p | Place word heard p50, no lead-in | with lead-in |
+| --- | --- | --- | --- | --- | --- |
+| result ready at the first opening | 13 of 20 | 9 of 20 | 0.34 | 2,170 ms | 3,320 ms |
+| during speech, next opening | 13 of 20 | 10 of 20 | 0.52 | 1,820 ms | 3,120 ms |
+| during speech, at once | 3 of 20 | 4 of 20 | 1.0 | 1,740 ms | 3,080 ms |
+
+The lead-in did not improve content accuracy in any condition. The differences are within noise at 20 trials. The lead-in added about 1.2 s before the place word.
+
+A hedge before the result still happened with the lead-in. One trial said "i'm sorry i'm not sure okay i have it farah is waiting at meath room six five nine".
+
+Source: `leadin-2026-12-04/results.json`, `leadin-2026-12-04.log`.

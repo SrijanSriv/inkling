@@ -84,7 +84,7 @@ The tandem cascade keeps every word of the backend result, because kokoro reads 
 
 1. Every number in this note matches `results/summary.json` or the named result file.
 2. The dashboard at `http://127.0.0.1:8790` shows the injection, turn-taking, cascade and listening data.
-3. The lead-in test result is added to [results-phase1.md](results-phase1.md).
+3. The lead-in test result is in [results-phase1.md](results-phase1.md). The lead-in did not help: 9 of 20 against 13 of 20 at an opening.
 
 ## Out of scope
 
