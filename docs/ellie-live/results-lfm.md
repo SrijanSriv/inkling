@@ -50,9 +50,31 @@ Every fifth spoken-question reply was transcribed with whisper. The audio carrie
 4. The transcripts show the failure kinds: "Miso" read as the food, the dog forgotten by the third turn ("which car are you talking about?"), and the old colour kept.
 5. The october laptop run reported the same "Miso" failure on one scenario. This run confirms the pattern at 50 scenarios, on a GPU and on q8.
 
+## Memory kept by the app (follow-up, same day)
+
+A second run on q4 tested memory kept outside the model. Every turn started with an empty context. The app gave lfm the memory as text in the system prompt, in one of two forms:
+
+1. Recap: the conversation so far, as "User:" and "Assistant:" lines.
+2. Fact notes: the current facts only, for example "The collar is red. They corrected it; it is not orange."
+
+The 50 scenarios kept their names and objects. Their colours differ from the first run, because the colour draw follows the run order.
+
+| Memory | Name and corrected colour | Against model memory, spoken (9 of 50) |
+| --- | --- | --- |
+| Recap | 27 of 50 | Fisher exact p = 0.0003 |
+| Fact notes | 42 of 50 | Fisher exact p < 0.0001 |
+
+First audio stayed short: p50 0.46 s for the recap and 0.42 s for fact notes (150 turns each). All 300 turns completed.
+
+The recap carries the model's own earlier mistakes. In one scenario an earlier reply called the dog "Mee-chan", and the final answer repeated it. Fact notes carry no such mistakes, because they hold the facts and not the replies.
+
+Some answers speak as the user ("My dog is called Miso"). That wording counts as correct here, and a prompt change may fix it. This note does not test that change.
+
+So memory kept by the app works, best as fact notes. The fact notes in this run were written by the test script. In the app, something must write them: ellie, or another model with real memory.
+
 ## What this means for the voice app
 
-lfm fits a narrow frontend job: short answers and spoken relays of results from ellie, with audio in about 0.3 s. lfm does not fit any job that needs the conversation so far. Ellie, or a larger model, must keep the memory and send lfm each result as text.
+lfm fits a narrow frontend job: short answers and spoken relays of results from ellie, with audio in about 0.3 s. lfm cannot keep the conversation itself. With fact notes handed in on every turn, lfm answered 42 of 50 memory scenarios. Ellie, or a larger model, must write those notes.
 
 lfm does not replace the phone's speech recognition. Ellie's tools need the user's words as text, and the turn policy needs partial words while the user speaks. lfm returns only its own reply, after the user stops.
 

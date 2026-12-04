@@ -99,7 +99,7 @@ def memory_items() -> list[dict]:
         name = NAMES[i % len(NAMES)]
         c1, c2 = rng.sample(COLOURS, 2)
         items.append({
-            "name": name, "c1": c1, "c2": c2, "voice": VOICES[i % len(VOICES)],
+            "name": name, "c1": c1, "c2": c2, "thing": thing, "part": part, "voice": VOICES[i % len(VOICES)],
             "turns": [f"My {thing} is called {name}. It has a {c1} {part}.",
                       f"Actually, I got that wrong. The {part} is {c2}, not {c1}.",
                       f"What is my {thing} called, and what colour is the {part}?"]})
@@ -278,6 +278,29 @@ def run_memory(quant: str, items: list, part: int, by: str) -> None:
                 "colour_ok": has_any(ans, [it["c2"]]), "old_colour": has_any(ans, [it["c1"]])})
 
 
+def run_kept(quant: str, items: list, kind: str) -> None:
+    """Memory kept by the app: every turn starts fresh, and the app hands back what it kept as text."""
+    for i, it in enumerate(items):
+        recs, said = [], []
+        facts = [[f"Their {it['thing']} is called {it['name']}.", f"It has a {it['c1']} {it['part']}."],
+                 [f"Their {it['thing']} is called {it['name']}.",
+                  f"The {it['part']} is {it['c2']}. They corrected it; it is not {it['c1']}."]]
+        for k, line in enumerate(it["turns"]):
+            system = SYSTEM
+            if k and kind == "recap":
+                system += "\n\nThe conversation so far:\n" + "\n".join(said)
+            if k and kind == "facts":
+                system += "\n\nWhat you know about the user:\n" + "\n".join("- " + f for f in facts[k - 1])
+            r = turn([{"role": "system", "content": system}, audio_msg(line, it["voice"])], reset=True)
+            recs.append(clean(r))
+            said += [f"User: {line}", f"Assistant: {r['text']}"]
+        ans = recs[2]["text"]
+        record({"task": "kept", "by": kind, "quant": quant, "i": i, "name": it["name"], "c1": it["c1"],
+                "c2": it["c2"], "voice": it["voice"], "turns": recs,
+                "name_ok": it["name"].lower() in ans.lower(), "name_near": near_name(ans, it["name"]),
+                "colour_ok": has_any(ans, [it["c2"]]), "old_colour": has_any(ans, [it["c1"]])})
+
+
 def run_inject(quant: str, items: list, part: int) -> None:
     for i, it in enumerate(items):
         r1 = turn([{"role": "system", "content": SYSTEM}, audio_msg(it["ask"], it["voice"])], reset=True)
@@ -313,7 +336,17 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "smoke":
+    if len(sys.argv) > 1 and sys.argv[1] == "kept":
+        p = start_server("q4")
+        try:
+            turn([{"role": "system", "content": SYSTEM}, {"role": "user", "content": "Say hello."}], reset=True)
+            mem = memory_items()
+            for half in (mem[:25], mem[25:]):  # alternate the two kinds so drift favours neither
+                run_kept("q4", half, "recap")
+                run_kept("q4", half, "facts")
+        finally:
+            p.terminate()
+    elif len(sys.argv) > 1 and sys.argv[1] == "smoke":
         p = start_server("q4")
         try:
             r = turn([{"role": "system", "content": SYSTEM}, audio_msg("What is seven plus five?", "Daniel")], reset=True)
