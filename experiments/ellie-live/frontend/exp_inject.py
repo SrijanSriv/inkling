@@ -106,14 +106,22 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--keep-audio", type=int, default=3, help="save wavs for the first N trials of each kind")
+    ap.add_argument("--kinds", default="", help="comma list of trial kinds to run (default: all)")
+    ap.add_argument("--lead-in", default="", help="words spoken before every injected result, e.g. 'Okay, I have it.'")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     trace = Tracer(a.out / "trace.jsonl", session=f"inject-{a.seed}")
+    (a.out / "config.json").write_text(json.dumps(vars(a), default=str))
     t0 = time.monotonic()
     sess = MoshiSession()
     trace("frontend", "model.loaded", meta={"load_s": round(sess.load_s, 2), "model": "kyutai/moshiko-mlx-q4@18e4df76"})
     rows, saved = [], {}
+    kinds = set(filter(None, a.kinds.split(",")))
     for trial in make_trials(a.trials, a.seed):
+        if kinds and trial["kind"] not in kinds:
+            continue
+        if a.lead_in:
+            trial["results"] = [(t, f"{a.lead_in} {text}") for t, text in trial["results"]]
         r = run_trial(sess, trace, trial)
         asr = transcribe(r["output"])
         first_inject = r["injected"][0]["inject_s"] if r["injected"] else trial["ask_end"]

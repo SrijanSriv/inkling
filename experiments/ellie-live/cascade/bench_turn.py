@@ -122,6 +122,9 @@ def main():
     tts = KPipeline(lang_code="a", device="mps", repo_id="hexgrad/Kokoro-82M")
     for _ in range(3):
         next(iter(tts(REPLY, voice="af_heart")))
+    warm = say16("Warming up the recognizer.", "Samantha")
+    for _ in range(3):
+        asr(warm, a.port)
     turns = [(u, v) for u in UTTERANCES for v in VOICES]
     rows = []
     for k, (text, voice) in enumerate(turns):

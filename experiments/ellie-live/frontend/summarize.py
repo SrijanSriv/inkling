@@ -4,6 +4,7 @@ Run: .venv/bin/python summarize.py ../results
 import csv
 import json
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -22,6 +23,9 @@ def latest(pattern: str) -> Path | None:
 
 def pctl(xs, p):
     return float(np.percentile(xs, p)) if len(xs) else None
+
+
+REFUSAL = re.compile(r"\b(can't|cannot|can not|don't know|do not know|not sure|unable)\b")
 
 
 def metric(group, name, value, unit="", n=None, detail="", source=""):
@@ -74,7 +78,8 @@ def injection(path: Path, metrics: list) -> dict:
                         "exact": np.mean([p["exact"] for p in parts]), "content": np.mean([p["place"] and p["digits"] for p in parts]),
                         "name": np.mean([p["name"] for p in parts]), "wait_ms_p50": pctl(waits, 50), "heard_ms_p50": pctl(heard, 50),
                         "heard_ms_p95": pctl(heard, 95), "overlap": np.mean(over) if over else None,
-                        "unplaced": sum(len(r["unplaced"]) for r in rs)})
+                        "unplaced": sum(len(r["unplaced"]) for r in rs),
+                        "refusal": float(np.mean([bool(REFUSAL.search(r["transcript"].lower())) for r in rs]))})
     g = "Backend result injection (Moshi, frame-clocked)"
     k = {b["kind"]: b for b in by_kind}
     if "control" in k:
@@ -111,6 +116,21 @@ def main():
             metrics.append(metric(g, "warm model load", d["load_s"], "s", 1, "weights already in page cache", p.name))
         if "peak_rss_gb" in d:
             metrics.append(metric(g, "peak resident memory", d["peak_rss_gb"], "GB", 1, "", p.name))
+    if (p := latest("turns-*/results.json")):
+        rows = json.loads(p.read_text())["rows"]
+        g = "Native turn-taking (Moshi, frame-clocked; own synthetic subset, not official FDB)"
+        by = lambda t: [r for r in rows if r["task"] == t and "skipped" not in r]
+        if (x := by("pause")):
+            metrics.append(metric(g, "took the turn during a 1.5 s hesitation", float(np.mean([r["took_turn_in_pause"] for r in x])), "%", len(x), "lower is better", p.name))
+        if (x := [r["onset_ms"] for r in by("respond") if r["onset_ms"] is not None]):
+            metrics.append(metric(g, "response onset after user speech end, p50", pctl(x, 50), "ms", len(x),
+                                  f"p90 {pctl(x, 90):.0f} ms; model timing only, this Mac cannot run it live", p.name))
+            distributions.append({"name": "Moshi response onset after user speech end (frame-clocked)", "unit": "ms", "values": x})
+        if (x := [r for r in by("interrupt") if r["stop_ms"] is not None]):
+            metrics.append(metric(g, "interruption: stop after user cuts in, p50", pctl([r["stop_ms"] for r in x], 50), "ms", len(x),
+                                  f"same session uninterrupted: p50 {pctl([r['uninterrupted_stop_ms'] or 0 for r in x], 50):.0f} ms", p.name))
+        if (x := by("backchannel")):
+            metrics.append(metric(g, "kept talking through a user mm-hmm", float(np.mean([r["kept_talking"] for r in x])), "%", len(x), "higher is better", p.name))
     if (p := latest("inject-2026-*/results.json")):
         out["injection"] = injection(p, metrics)
     for dev in ("cpu", "mps"):
