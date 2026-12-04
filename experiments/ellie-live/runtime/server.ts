@@ -11,7 +11,8 @@ import type { Tracer } from "./trace.ts";
 export function runtimeServer(backend: Backend, trace?: Tracer): { server: Server; runtime: TaskRuntime } {
   const listeners = new Set<ServerResponse>();
   const runtime = new TaskRuntime(backend, (e: RuntimeEvent) => {
-    trace?.({ session: "runtime", component: "runtime", event: e.type, task: e.taskId, revision: e.revision });
+    trace?.({ session: "runtime", component: "runtime", event: e.type, task: e.taskId, revision: e.revision,
+      ...(e.type === "task.delivery" ? { status: e.kind === "failed" ? "error" : "ok", meta: { kind: e.kind, ...(e.kind === "failed" ? { error: e.text } : {}) } } : {}) });
     const line = `data: ${JSON.stringify(e)}\n\n`;
     for (const res of listeners) res.write(line);
   });
@@ -66,11 +67,17 @@ export function runtimeServer(backend: Backend, trace?: Tracer): { server: Serve
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { deterministicBackend } = await import("./deterministic-backend.ts");
+  const { chooseBackend, SetupError } = await import("./choose-backend.ts");
   const { tracer, fileSink } = await import("./trace.ts");
   const port = Number(process.env.ELLIE_LIVE_PORT ?? 8791);
-  const delayMs = Number(process.env.ELLIE_LIVE_DELAY_MS ?? 3000);
   const trace = process.env.ELLIE_LIVE_TRACE ? tracer(fileSink(process.env.ELLIE_LIVE_TRACE)) : undefined;
-  const { server } = runtimeServer(deterministicBackend({ seed: process.env.ELLIE_LIVE_SEED ?? "live", delayMs }), trace);
-  server.listen(port, "127.0.0.1", () => console.log(`ellie-live runtime on http://127.0.0.1:${port}/v1 (deterministic backend, ${delayMs} ms)`));
+  let chosen;
+  try {
+    chosen = await chooseBackend(process.env);
+  } catch (err) {
+    console.error(err instanceof SetupError ? err.message : `backend failed to start: ${err instanceof Error ? err.message : err}`);
+    process.exit(1);
+  }
+  const { server } = runtimeServer(chosen.backend, trace);
+  server.listen(port, "127.0.0.1", () => console.log(`ellie-live runtime on http://127.0.0.1:${port}/v1 (${chosen.label})`));
 }

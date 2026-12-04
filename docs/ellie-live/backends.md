@@ -1,0 +1,101 @@
+# Backends: where the voice frontend's answers come from
+
+Back to the [main note](INDEX.md). Words follow the main note's word list, plus the words below.
+
+The claim: one setting, `ELLIE_LIVE_BACKEND`, picks the source of every answer. A path with a missing setting stops startup and names the setting. Every path stands alone, with no fallback.
+
+Both real paths pass their stubbed tests (14 tests). Neither path has a real latency measurement yet.
+
+## Words in this note
+
+| Word | Meaning |
+| --- | --- |
+| gemini path | inkling's own agent turn, run inside the runtime process on the mac, with a Gemini key and a separate data folder. No WhatsApp. |
+| ellie path | the turn goes to the Ellie already running on the Pi, into the owner's chat queue. |
+| live turns | the small endpoint inside inkling (`src/live-turns.ts`) that the ellie path calls. |
+| microphone turn | inkling's existing kind of spoken turn. It cannot approve drafts, cannot call `confirm_send`, and cannot change access. |
+
+## What happens
+
+1. The runtime reads `ELLIE_LIVE_BACKEND`: `deterministic` (the default), `gemini` or `ellie`.
+2. The runtime checks the settings that path needs. A gap stops startup with a list of the missing settings.
+3. Each task revision becomes one microphone turn, so every voice rule in `respond()` applies.
+4. On the gemini path, the turn runs in-process, one at a time. Text the agent sends to the chat joins the reply.
+5. On the ellie path, the runtime posts the turn to live turns on the Pi. The Pi queues it in the owner's chat, behind typed messages.
+6. The reply text comes back as the task's result. On the ellie path, the reply also appears in the owner's WhatsApp chat.
+7. A cancel or a revision closes the request. A turn that has not started is taken out of the queue. A turn already running finishes, and its reply is dropped as stale.
+
+## What each path refuses
+
+| Request | gemini path | ellie path |
+| --- | --- | --- |
+| sending a message, email or invite | the draft is dropped; the result says nothing was sent | the preview goes to WhatsApp; the yes must be typed there |
+| reminders, images, sign-in links | refused: "needs WhatsApp, which the gemini path does not connect" | allowed, as for any microphone turn |
+| approvals, access changes, self-changes | refused by the microphone rules | refused by the microphone rules |
+
+## Failures the frontend sees
+
+| Failure | Message delivered as a failed task |
+| --- | --- |
+| no key (gemini) | startup stops: `GEMINI_API_KEY or INKLING_GEMINI_API_KEY_FILE (the Gemini key)` |
+| bad key (gemini) | Google's own error, for example `400 ... Please pass a valid API key` (checked against Google, 1 call) |
+| network down (gemini) | the provider's error, for example `fetch failed` |
+| Pi unreachable | `Ellie on the Pi is unreachable at <host> (ECONNREFUSED)` |
+| wrong secret | `Ellie on the Pi rejected the live secret` |
+| Ellie's WhatsApp down | `Ellie on the Pi: Ellie's WhatsApp is not connected right now` |
+| timeout on the Pi (120 s) or in the runtime (130 s) | `No reply within ...` or `did not answer within ...` |
+| Ellie's turn failed | `Ellie on the Pi: Ellie failed to answer: <reason>` |
+
+## What to do: run a path
+
+1. Copy `experiments/ellie-live/env.live.example` to `experiments/ellie-live/.env.live`. Git ignores the copy.
+2. For the gemini path, fill in `GEMINI_API_KEY` and a new `INKLING_SECRET_KEY` (`openssl rand -base64 32`).
+3. Start the runtime: `ELLIE_LIVE_BACKEND=gemini node --env-file=experiments/ellie-live/.env.live --import tsx experiments/ellie-live/runtime/server.ts`.
+4. For the ellie path, the Pi needs the deploy steps below first. Then set `ELLIE_LIVE_PI_URL` and `ELLIE_LIVE_PI_SECRET`.
+
+## Deploy steps for the ellie path (each needs the owner's yes)
+
+1. Merge `src/live-turns.ts` and its edits to `src/index.ts`, `src/config.ts` and `.env.example` into `master`. The Pi's updater deploys only merged `master` code.
+2. On the Pi, add `INKLING_LIVE_SECRET` (`openssl rand -hex 32`) and `INKLING_LIVE_HOST=<the Pi's Tailscale IPv4 address>` to its `.env`.
+3. Restart the assistant once. The log line `live turns listening on <host>:8792` confirms the endpoint.
+4. Put the same secret in the mac's `.env.live` as `ELLIE_LIVE_PI_SECRET`.
+
+## Why this design
+
+1. Both paths send the turn as a microphone turn. inkling already blocks spoken approvals and sending tools for that kind of turn. A new kind of turn would need its own copy of every rule.
+2. The ellie path joins the owner's queue instead of calling `respond()` directly. The queue keeps the turn in order with typed messages and with scheduled jobs.
+3. The live-turns endpoint refuses any address outside loopback and Tailscale, both where it listens and for each caller. A secret shorter than 32 characters turns the endpoint off.
+
+## What you must not change
+
+1. A spoken turn never approves anything. Approvals stay typed in WhatsApp.
+2. The gemini path never reads the Pi's data or `data/`. Startup refuses `data/`.
+3. The live-turns endpoint stays off until `INKLING_LIVE_SECRET` is set.
+
+## Where to look
+
+| Claim | Source |
+| --- | --- |
+| the switch and its setup errors | `experiments/ellie-live/runtime/choose-backend.ts` |
+| gemini path | `runtime/local-ellie.ts` |
+| ellie path client | `runtime/pi-ellie.ts` |
+| live-turns endpoint | `src/live-turns.ts`, its wiring in `src/index.ts` |
+| tests | `runtime/backends.test.ts` (14 tests); all runtime tests: 31 pass |
+| smoke runs | `runtime/smoke-backend.ts`, results in `results/backend-<path>-2026-12-04.jsonl` |
+
+## The check
+
+1. **The reader's case.** `npx tsx --test experiments/ellie-live/runtime/*.test.ts` passes, including a revision that delivers only the revised reply on both paths.
+2. **The case that must still succeed.** With no setting, the runtime starts with the deterministic backend, as before.
+3. **A decoy.** A gemini path that runs each revision at once also passes the success test. The same path fails the revision test, because the revision would write history beside the old turn. Removing the queue in `local-ellie.ts` made that test fail (checked once).
+
+## Done when
+
+1. Both stubbed adapters pass their tests. Done.
+2. A smoke run of each path answers at least 20 harmless questions, with latency from submit to result (p50, p90). Still open: the gemini path waits for a key on the mac, and the ellie path waits for the deploy steps.
+
+## Out of scope
+
+1. Streaming partial answers from either path. Both deliver one final result.
+2. Stopping a turn that has already started on the Pi. The turn finishes, and its reply still reaches WhatsApp.
+3. Live turns for anyone but the owner.
