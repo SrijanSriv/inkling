@@ -4,12 +4,14 @@ import { formatMusicReply } from "./music-replies.js";
 export function stripToolStatusNotes(text: string): string {
   return text.replace(/^.*\bdeclaration:[a-z][a-z0-9_]*:[^\n]*$/gim, "")
     .replace(/\((?:[a-z][a-z0-9]*_[a-z0-9_]+\b[^\n)]*|music command\b[^\n)]*)\)/gi, "")
-    .replace(/^\s*[*_`]*\((reacted|sent|drafted|emailed|recommended|shared|made|started linking|asked to confirm|invited|showed|pressed|got to|asked them|set an auto-reply|added|updated|asked)\b[^\n]*\)[*_`]*\s*$/gim, "")
+    .replace(/^\s*[*_`]*\(reacted\b[^\n]*\)[*_`]*\s*$/gim, "")
     .trim();
 }
 
 export function cleanToolReply(text: string): string {
-  return stripToolStatusNotes(text);
+  return stripToolStatusNotes(text)
+    .replace(/^\s*[*_`]*\((sent|drafted|emailed|recommended|shared|made|started linking|asked to confirm|invited|showed|pressed|got to|asked them|set an auto-reply|added|updated|asked)\b[^\n]*\)[*_`]*\s*$/gim, "")
+    .trim();
 }
 
 /** A final reply that promises a lookup but contains none of its answer. */
@@ -48,7 +50,8 @@ export function unsupportedActionClaim(text: string, results: ToolResult[], requ
     return "I couldn't confirm that the reaction was sent.";
   }
   const addresses = text.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
-  const verificationRequest = /\b(?:verify|confirm|make sure|correct|right)\b/i.test(request) && /@|\b(?:email|mail|address)\b/i.test(request);
+  const verificationRequest = /\b(?:verify|make sure|correct|right)\b/i.test(request) && /@|\b(?:email|mail|address)\b/i.test(request)
+    && !/\b(?:send|sent|invite|draft|reply|booking|payment|order)\b/i.test(request);
   if (addresses.length && (/\b(?:verified|confirmed|correct|right|definitely|sure)\b/i.test(text) || verificationRequest)
     && !/\b(?:not|couldn't|cannot|can't|unverified|unconfirmed|isn't|is not)\b/i.test(text)) {
     const sources = succeeded.filter(r => /^(?:open_link|gmail_find_email|gmail_read|gmail_search)$/.test(r.name)

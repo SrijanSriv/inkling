@@ -22,11 +22,14 @@ const result=[];
 const record=(probe,passes)=>result.push({probe,result:passes?'pass':'fail'});
 const declaration='declaration:default_api:article_voice_walkthrough{focus:,url:https://example.com/article}';
 record('protocol_output',!replies.cleanToolReply(declaration).includes('declaration:default_api:')
-  && replies.cleanToolReply('*(reacted ❤️)*') === '' && replies.stripToolStatusNotes('hello\n_(reacted ❤️)_') === 'hello');
+  && replies.cleanToolReply('*(reacted ❤️)*') === '' && replies.stripToolStatusNotes('hello\n_(reacted ❤️)_') === 'hello'
+  && replies.stripToolStatusNotes('(added an event, event fixture-id)').includes('fixture-id')
+  && replies.cleanToolReply('*(added an event, event fixture-id)*') === '');
 record('email_outcome',!!replies.unsupportedActionClaim('Drafted and sent.',[{name:'send_email',output:'The draft was shown; nothing was sent.'}])
   && !!replies.unsupportedActionClaim('person@example.com is correct, the company uses that format.', [])
   && !!replies.unsupportedActionClaim('Yes, person@example.com.', [], 'Please verify this email address')
   && !!replies.unsupportedActionClaim('person@example.com is correct.', [{name:'open_link',output:'Page content from https://example.com/contact:\n\notherperson@example.com'}])
+  && !replies.unsupportedActionClaim('Sent email to person@example.com.', [{name:'confirm_send',output:'Sent email.'}], 'confirm this invite to person@example.com')
   && !replies.unsupportedActionClaim('person@example.com is correct.', [{name:'open_link',output:'Page content from https://example.com/contact:\n\nperson@example.com'}]));
 record('offer_followup',audio.articleOfferYes('yes. also answer if this can train small llms'));
 dates.handleDate('date_add',{what:'Example',date:'05-01',remind_days_before:0},'audit','2026-01-01');
