@@ -318,6 +318,7 @@ final class VoiceSession: ObservableObject {
             var policy = TurnPolicy(Rules())
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
             var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
+            var tail: [Float] = [], wasSpeaking = false
             for await samples in input {
                 guard let self else { return }
                 pending += samples
@@ -329,6 +330,46 @@ final class VoiceSession: ObservableObject {
                     let speech = !self.muted && ((try? vad.probability(audio[...])) ?? 0) >= 0.5
                     speechRun = speech ? speechRun + 1 : 0
                     if self.phase == .listening || self.phase == .hearing { self.level = min(1, Self.rms(audio) * 12) }
+                    // While Ellie talks, the recognizer and the turn policy are off: her echo is transcribed as
+                    // words, and she would answer herself. Only a barge-in hands the floor back. Her voice leaks
+                    // through the loudspeaker past echo cancellation as loud as a person's, so a barge-in needs
+                    // ~320 ms of speech louder than 2.5x her playback; a brief dip doesn't reset the count.
+                    if self.phase == .speaking {
+                        if !wasSpeaking {
+                            // Words heard while she was thinking (a filler's echo, the room) don't carry over.
+                            policy = TurnPolicy(Rules())
+                            await asr.reset()
+                            text = ""
+                            chunk.removeAll(keepingCapacity: true)
+                            ring.removeAll(keepingCapacity: true)
+                        }
+                        tail += audio
+                        if tail.count > 10 * 512 { tail.removeFirst(tail.count - 10 * 512) }
+                        let floor = max(0.12, self.echoRms * 2.5)
+                        let peak = audio.reduce(0) { max($0, abs($1)) }
+                        overRun = speech && peak > floor ? overRun + 1 : max(0, overRun - 1)
+                        if overRun == 10 {
+                            Diag.log(String(format: "barge-in: peak %.3f over floor %.3f", peak, floor))
+                            self.personSpoke()
+                            // A fresh turn holding only the person's words: the last ~320 ms that won the barge-in,
+                            // nothing from before it.
+                            policy = TurnPolicy(Rules())
+                            await asr.reset()
+                            text = ""
+                            ring = tail
+                            chunk = tail
+                            tail.removeAll(keepingCapacity: true)
+                            overRun = 0
+                        }
+                        wasSpeaking = true
+                        continue
+                    }
+                    if wasSpeaking {
+                        // Ellie finished on her own: start the next turn clean.
+                        wasSpeaking = false
+                        overRun = 0
+                        tail.removeAll(keepingCapacity: true)
+                    }
                     ring += audio
                     if ring.count > 2 * SmartTurn.samples { ring.removeFirst(ring.count - SmartTurn.samples) }
                     chunk += audio
@@ -338,27 +379,14 @@ final class VoiceSession: ObservableObject {
                         text = await asr.getPartialTranscript()
                         if !text.isEmpty { self.partial = text }
                     }
-                    // About 100 ms of speech while Ellie talks or thinks: the person has taken the floor.
-                    // While Ellie talks, her own voice leaks through the loudspeaker past echo cancellation and
-                    // fools the voice detector for ~100 ms at a time. Only about 300 ms of speech that is also
-                    // louder than her playback counts as the person taking the floor; a brief dip doesn't reset it.
-                    if self.phase == .speaking {
-                        let floor = max(0.12, self.echoRms * 2.5)
-                        let peak = audio.reduce(0) { max($0, abs($1)) }
-                        overRun = speech && peak > floor ? overRun + 1 : max(0, overRun - 1)
-                        if overRun == 10 {
-                            Diag.log(String(format: "barge-in: peak %.3f over floor %.3f", peak, floor))
-                            self.personSpoke()
-                        }
-                    } else {
-                        overRun = 0
-                        // While Ellie thinks, voice activity alone is not enough: room voices would withdraw the
-                        // question. The recognizer must have new words, said close to the phone.
-                        runPeak = speech ? max(runPeak, audio.reduce(0) { max($0, abs($1)) }) : 0
-                        if self.phase == .thinking, !text.trimmingCharacters(in: .whitespaces).isEmpty, runPeak >= 0.15 {
-                            Diag.log(String(format: "revising: new words (%d characters) at peak %.3f", text.count, runPeak))
-                            self.personSpoke()
-                        }
+                    // While Ellie thinks, voice activity alone is not enough: room voices would withdraw the
+                    // question. The recognizer must have new words, said close to the phone, and louder than a
+                    // thinking sound's echo if one is playing.
+                    runPeak = speech ? max(runPeak, audio.reduce(0) { max($0, abs($1)) }) : 0
+                    let reviseFloor = self.queuedBuffers > 0 ? max(0.15, self.echoRms * 2.5) : 0.15
+                    if self.phase == .thinking, !text.trimmingCharacters(in: .whitespaces).isEmpty, runPeak >= reviseFloor {
+                        Diag.log(String(format: "revising: new words (%d characters) at peak %.3f, floor %.3f", text.count, runPeak, reviseFloor))
+                        self.personSpoke()
                     }
                     if speech { self.lastVoiced = Date() }
                     if self.phase == .listening && speech { self.phase = .hearing }
