@@ -61,8 +61,17 @@ One run from the mac to the Pi, 20 harmless questions in a row (`results/backend
 | range | 725 to 19,152 ms |
 
 1. The mac is not on the Tailscale network, so the run went through an SSH tunnel (`localhost:8797` to the Pi's Tailscale address).
-2. The p90 is six times the median. The cause is not known: the Pi's queue, Gemini retries after the earlier quota errors, or the tunnel. This is one run.
-3. Every answer also appeared in the owner's WhatsApp chat, as designed.
+2. The p90 is six times the median. The cause is Gemini's own response time. The Pi's log records each model call's duration (`modelMs`), and the 4 slowest turns match it:
+
+| Turn | Submit to result | Where the time went (Pi log) |
+| --- | --- | --- |
+| 10 | 19,152 ms | model calls of 2,154 ms and 3,268 ms; then a tool failed after 11.7 s with Gemini's 503 "high demand"; then a 1,963 ms call |
+| 11 | 18,185 ms | one model call of 18,160 ms, for a 2-token answer |
+| 3 | 9,427 ms | one model call of 9,389 ms |
+| 19 | 8,205 ms | one model call of 8,167 ms |
+
+3. The queue, the endpoint and the tunnel added about 25 ms on turn 11 (18,185 against 18,160). The fix belongs at the model call, for example a second request when the first is slow. That fix is out of scope here.
+4. Every answer also appeared in the owner's WhatsApp chat, as designed.
 
 ## Failures the frontend sees
 
