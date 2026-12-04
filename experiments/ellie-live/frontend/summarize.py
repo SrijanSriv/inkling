@@ -128,9 +128,9 @@ def main():
             distributions.append({"name": "Moshi response onset after user speech end (frame-clocked)", "unit": "ms", "values": x})
         if (x := [r for r in by("interrupt") if r["stop_ms"] is not None]):
             metrics.append(metric(g, "interruption: stop after user cuts in, p50", pctl([r["stop_ms"] for r in x], 50), "ms", len(x),
-                                  f"same session uninterrupted: p50 {pctl([r['uninterrupted_stop_ms'] or 0 for r in x], 50):.0f} ms", p.name))
+                                  f"not a valid test: uninterrupted moshi also stopped within {pctl([r['uninterrupted_stop_ms'] or 0 for r in x], 50):.0f} ms", p.name))
         if (x := by("backchannel")):
-            metrics.append(metric(g, "kept talking through a user mm-hmm", float(np.mean([r["kept_talking"] for r in x])), "%", len(x), "higher is better", p.name))
+            metrics.append(metric(g, "kept talking through a user mm-hmm", float(np.mean([r["kept_talking"] for r in x])), "%", len(x), "not a valid test: moshi stops within about 400 ms anyway", p.name))
     if (p := latest("inject-2026-*/results.json")):
         out["injection"] = injection(p, metrics)
     for dev in ("cpu", "mps"):
