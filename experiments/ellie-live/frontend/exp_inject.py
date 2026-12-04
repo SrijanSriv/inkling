@@ -108,12 +108,19 @@ def main():
     ap.add_argument("--keep-audio", type=int, default=3, help="save wavs for the first N trials of each kind")
     ap.add_argument("--kinds", default="", help="comma list of trial kinds to run (default: all)")
     ap.add_argument("--lead-in", default="", help="words spoken before every injected result, e.g. 'Okay, I have it.'")
+    ap.add_argument("--model", default="moshiko", choices=["moshiko", "personaplex"])
+    ap.add_argument("--voice", default="NATF2", help="PersonaPlex voice prompt")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     trace = Tracer(a.out / "trace.jsonl", session=f"inject-{a.seed}")
     (a.out / "config.json").write_text(json.dumps(vars(a), default=str))
     t0 = time.monotonic()
-    sess = MoshiSession()
+    if a.model == "personaplex":
+        from personaplex_session import PersonaPlexSession
+        models = Path.home() / "models/ellie-live"
+        sess = PersonaPlexSession(str(models / "personaplex-mlx-q4"), str(models / "personaplex-voices"), voice=a.voice)
+    else:
+        sess = MoshiSession()
     trace("frontend", "model.loaded", meta={"load_s": round(sess.load_s, 2), "model": "kyutai/moshiko-mlx-q4@18e4df76"})
     rows, saved = [], {}
     kinds = set(filter(None, a.kinds.split(",")))

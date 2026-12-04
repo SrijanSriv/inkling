@@ -59,17 +59,21 @@ def word_schedule(sp, text: str, frames_per_word: float, frames_per_char: float)
 
 class MoshiSession:
     def __init__(self, repo: str = "kyutai/moshiko-mlx-q4", quant: int = 4, seed: int = 299792458,
-                 text_temp: float = 0.7, audio_temp: float = 0.8, max_steps: int = 30000):
+                 text_temp: float = 0.7, audio_temp: float = 0.8, max_steps: int = 30000,
+                 local_dir: str | None = None, context: int | None = None):
         mx.random.seed(seed)
         t0 = time.monotonic()
-        self.sp = sentencepiece.SentencePieceProcessor(hf_hub_download(repo, "tokenizer_spm_32k_3.model"))
+        path = (lambda f: f"{local_dir}/{f}") if local_dir else (lambda f: hf_hub_download(repo, f))
+        self.sp = sentencepiece.SentencePieceProcessor(path("tokenizer_spm_32k_3.model"))
         cfg = models.config_v0_1()
+        if context is not None:
+            cfg.transformer.context = context
         self.model = models.Lm(cfg)
         self.model.set_dtype(mx.bfloat16)
         nn.quantize(self.model, bits=quant, group_size=32 if quant == 4 else 64)
-        self.model.load_weights(hf_hub_download(repo, f"model.q{quant}.safetensors"), strict=True)
+        self.model.load_weights(path(f"model.q{quant}.safetensors"), strict=True)
         self.model.warmup()
-        self.mimi_path = hf_hub_download(repo, "tokenizer-e351c8d8-checkpoint125.safetensors")
+        self.mimi_path = path("tokenizer-e351c8d8-checkpoint125.safetensors")
         self.text_sampler = ForcingSampler(utils.Sampler(top_k=25, temp=text_temp))
         self.audio_sampler = utils.Sampler(top_k=250, temp=audio_temp)
         self.max_steps = max_steps
