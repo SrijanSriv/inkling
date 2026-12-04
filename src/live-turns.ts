@@ -22,14 +22,28 @@ export type LiveDeps = {
 type Line = { who: "person" | "ellie"; text: string };
 
 /** "direct" mode: one plain model call with the conversation so far, outside Ellie's queue. No tools, no memory,
- * nothing saved and nothing sent to WhatsApp, so it cannot act for anyone: it can only talk. */
-export async function directReply(text: string, history: Line[], signal: AbortSignal): Promise<string> {
-  const res = await responses().create({
-    model: config.model, ...backgroundTuned(), store: false, max_output_tokens: 800,
-    instructions: "You are a friendly voice assistant in a spoken conversation. Answer in one to three short sentences "
-      + "of plain speech: no lists, markdown, links or emoji. You have no tools and cannot do things for the person; say so if asked.",
+ * nothing saved and nothing sent to WhatsApp, so it cannot act for anyone: it can only talk. `onText` gets the reply
+ * as it is written, so a voice frontend can speak the first sentence before the rest exists. */
+export async function directReply(text: string, history: Line[], signal: AbortSignal, onText?: (delta: string) => void): Promise<string> {
+  const params = {
+    model: config.model, store: false, max_output_tokens: 2000,
+    // Spoken replies want the first word fast: Gemini thinks least at "minimal".
+    ...(config.provider === "gemini" ? { reasoning: { effort: "minimal" as const } } : backgroundTuned()),
+    instructions: `You are ${config.name}, a friendly voice assistant in a spoken conversation, running in a phone app: `
+      + "the phone hears the person with on-device speech recognition and speaks your replies with an on-device voice. "
+      + "Speak in plain English sentences: no lists, markdown, links or emoji. Keep replies to one to three short sentences, "
+      + "unless the person asks for something long, such as counting, a story or a full list: then say all of it, never "
+      + "\"and so on\". The person's words are a speech transcript and may have misheard words; guess the likely meaning. "
+      + "You have no tools and cannot do things for the person; say so if asked.",
     input: [...history, { who: "person" as const, text }].map(l => ({ role: l.who === "person" ? "user" as const : "assistant" as const, content: l.text })),
-  }, { signal, timeout: 60_000 });
+  };
+  if (!onText) {
+    const res = await responses().create(params, { signal, timeout: 60_000 });
+    return res.output_text.trim() || "Sorry, I lost my words there.";
+  }
+  const stream = responses().stream(params, { signal });
+  stream.onText?.(e => onText(e.delta));
+  const res = await stream.finalResponse();
   return res.output_text.trim() || "Sorry, I lost my words there.";
 }
 
@@ -82,7 +96,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (!privateAddress(req.socket.remoteAddress ?? "")) return send(res, 403, { error: "forbidden" });
     if (req.method !== "POST" || req.url !== "/v1/turn") return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
-    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown };
+    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown };
     try {
       let raw = "";
       for await (const chunk of req) {
@@ -102,6 +116,19 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       if (!history) return send(res, 400, { error: "history must be up to 40 of {who: person|ellie, text}" });
       const stop = new AbortController();
       res.on("close", () => stop.abort());
+      if (body.stream === true) {
+        // Newline-delimited JSON: {"delta"} as the reply is written, then {"reply"} or {"error"} last.
+        res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+        const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
+        try {
+          line({ reply: await directReply(text.trim(), history, stop.signal, delta => line({ delta })) });
+        } catch (err) {
+          if (stop.signal.aborted) return;
+          log.warn({ err }, "direct live turn failed");
+          line({ error: `Gemini failed: ${err instanceof Error ? err.message : String(err)}` });
+        }
+        return res.end();
+      }
       try {
         return send(res, 200, { reply: await directReply(text.trim(), history, stop.signal) });
       } catch (err) {
