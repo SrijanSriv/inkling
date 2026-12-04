@@ -58,7 +58,7 @@ def main():
             total = time.perf_counter() - t
             first.append(got_first * 1000)
             rtf.append(total / audio_s)
-        rows[s] = {"first_audio_ms": stats(first), "rtf": stats(rtf), "audio_s": audio_s}
+        rows[s] = {"first_audio_ms": stats(first), "rtf": stats(rtf), "audio_s": audio_s, "raw_first_audio_ms": first, "raw_rtf": rtf}
         print(f"{a.device} {len(s):3d} chars  first p50 {np.percentile(first, 50):6.1f} ms  p95 {np.percentile(first, 95):6.1f}  rtf p50 {np.percentile(rtf, 50):.3f}", flush=True)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps({"device": a.device, "voice": a.voice, "load_s": load_s, **cold, "torch": torch.__version__,
