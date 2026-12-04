@@ -32,6 +32,7 @@ import { mailReviewEnabled, startMailReview } from "./mail-review.js";
 import { microphoneLink, microphoneReply, microphoneMuteSwitch, microphonePhysicalMuted, startMicrophone } from "./microphone.js";
 import { speak } from "./voice.js";
 import { RoomSpeech } from "./room-speech.js";
+import { settleLive, startLiveTurns } from "./live-turns.js";
 import { voiceErrorText } from "./voice-intake.js";
 import { startScheduler, type RunJob } from "./schedule.js";
 import { startChanges } from "./changes.js";
@@ -300,8 +301,9 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
           const info=await groupInfo(chatJid,true);return phonesOf(current).some(p=>info.phones.includes(p));
         }});
         await sendReply(chatJid,result.text);
+        settleLive(last.key.id,result.text);
         if(result.privateText){const current=getUsers().find(u=>u.id===user.id);if(current)await sendText(`${current.phone}@s.whatsapp.net`,result.privateText);}
-      }catch(error){await sendReply(chatJid,shoppingErrorReply(error));}
+      }catch(error){const text=shoppingErrorReply(error);settleLive(last.key.id,text,true);await sendReply(chatJid,text);}
       continue;
     }
     if(batch.length===1&&/^\/shopping resolve Z[1-9]\d* not-placed$/i.test(shoppingWords)&&instamartEnabled()){
@@ -327,6 +329,7 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       const reply = await respond(chat, incoming, actions,preparation);
       const agentMs = Date.now()-agentStarted;
       answerReady=true;
+      settleLive(last.key.id,reply);
       stopTyping();
       if(last.source==="microphone"&&!last.group&&last.key.id)void roomSpeech.reply(user.id,last.key.id,reply,last.microphone?.doneAt)
         .catch(()=>log.warn("room speech unavailable"));
@@ -368,6 +371,7 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       const failure = limited ? "My AI provider is limiting requests right now. Please try again later."
         : err && typeof err === "object" && "status" in err && err.status === 503 ? "My AI provider is temporarily overloaded. Your request didn't finish. Please try again shortly."
         : "Something went wrong on my end. Try again in a minute?";
+      settleLive(last.key.id,limited?"The AI provider is rate limiting requests":`Ellie failed to answer: ${err instanceof Error?err.message:String(err)}`,true);
       let delivered = false;
       await sendText(chatJid, failure).then(()=>{delivered=true;}).catch(() => {});
       if (last.source === "microphone" && last.microphone) microphoneReply(user.id,last.key.id!,failure,Date.now()-last.microphone.doneAt,delivered);
@@ -645,6 +649,24 @@ startMicrophone({
     onMessage({ source: "microphone", microphone: { doneAt: input.doneAt, transcriptionMs: input.transcriptionMs, warning: input.warning },
       chatJid, phone: current.phone, senderName: current.name, text: input.text, images: [], plainText: false, at: new Date(),
       key: { id: `INKMIC${input.id.replaceAll("-", "")}`, remoteJid: chatJid, fromMe: false } });
+  },
+});
+startLiveTurns({
+  available: () => link.connected && !handingOver,
+  submit: (id, text) => {
+    const current = getUsers().find(u => u.owner);
+    if (!current) return false;
+    const chatJid = `${current.phone}@s.whatsapp.net`;
+    onMessage({ source: "microphone", chatJid, phone: current.phone, senderName: current.name, text, images: [], plainText: false,
+      at: new Date(), key: { id, remoteJid: chatJid, fromMe: false } });
+    return true;
+  },
+  withdraw: id => {
+    for (const q of queues.values()) {
+      const i = q.pending.findIndex(p => "msg" in p && p.msg.key.id === id);
+      if (i >= 0) { startedPending(q.pending.splice(i, 1).flatMap(p => "msg" in p ? [p.msg] : [])); return true; }
+    }
+    return false;
   },
 });
 // Self-changes report to the owner in their private chat.
