@@ -2,6 +2,8 @@ import twilio from "twilio";
 import { z } from "zod";
 import { CallRejected, type CallAttempt, type CallIdentity, type CallProvider, type CarrierStatus } from "./calling.js";
 import type { CallingSettings } from "./calling-types.js";
+import { localCallReady } from "./calling-speech.js";
+import { ownerCallRequest } from "./calling-owner.js";
 
 const status = z.enum(["queued", "initiated", "ringing", "in-progress", "completed", "busy", "failed", "no-answer", "canceled"]);
 export class TwilioCalls implements CallProvider {
@@ -11,9 +13,9 @@ export class TwilioCalls implements CallProvider {
     this.origin = new URL(settings.publicUrl).origin;
     this.client = twilio(settings.accountSid, settings.authToken, { autoRetry: false, timeout: 15_000, logLevel: "silent" });
   }
-  endpoint(attempt: CallAttempt, route: "status" | "voice" | "end" | "relay"): string {
+  endpoint(attempt: CallAttempt, route: "status" | "voice" | "end" | "relay" | "media"): string {
     const url = `${this.origin}/calls/${attempt.nonce}/${route}`;
-    return route === "relay" ? url.replace(/^https:/, "wss:") : url;
+    return route === "relay" || route === "media" ? url.replace(/^https:/, "wss:") : url;
   }
   async check(): Promise<void> {
     const numbers = await this.client.incomingPhoneNumbers.list({ phoneNumber: this.settings.from, limit: 1 });
@@ -22,6 +24,14 @@ export class TwilioCalls implements CallProvider {
     if (balance.currency.toUpperCase() !== "USD") throw new Error("Calling allowances currently require a USD-billed Twilio account.");
   }
   async create(attempt: CallAttempt): Promise<{ sid: string; status: CarrierStatus }> {
+    if (attempt.kind === "personal") {
+      try { if ((await ownerCallRequest({ action: "health" })).state !== "ready") throw new Error(); }
+      catch { throw new CallRejected("The owner's assistant is unavailable. No call was started."); }
+    }
+    if (attempt.speech === "local") {
+      if (!this.settings.localSpeech) throw new CallRejected("Local phone speech is disabled.");
+      await localCallReady();
+    }
     try {
       const quote = await this.client.pricing.v2.voice.numbers(attempt.to).fetch({ originationNumber: this.settings.from });
       const prices = quote.outboundCallPrices.map(p => Number(z.string().regex(/^\d+(?:\.\d+)?$/).parse(p.currentPrice)));
@@ -43,16 +53,22 @@ export class TwilioCalls implements CallProvider {
     const found = await this.client.calls(sid).fetch(); return { sid: found.sid, status: status.parse(found.status) };
   }
   verified(signature: string, requestPath: string, body: Record<string, string>, websocket = false): boolean {
-    if (!signature || !/^\/calls\/[A-Za-z0-9_-]{32}\/(?:voice|status|end|relay)$/.test(requestPath)) return false;
+    if (!signature || !/^\/calls\/[A-Za-z0-9_-]{32}\/(?:voice|status|end|relay|media)$/.test(requestPath)) return false;
     const canonical = `${this.origin}${requestPath}`;
     // Twilio's WebSocket upgrade is validated against its original wss URL. No forwarded host is trusted.
     return twilio.validateRequest(this.settings.authToken, signature, websocket ? canonical.replace(/^https:/, "wss:") : canonical, body);
   }
   twiml(attempt: CallAttempt): string {
     const xml = new twilio.twiml.VoiceResponse();
+    if (attempt.speech === "local") {
+      xml.connect({ action: this.endpoint(attempt, "end"), method: "POST" }).stream({ url: this.endpoint(attempt, "media") })
+        .parameter({ name: "attempt", value: attempt.nonce });
+      xml.hangup(); return xml.toString();
+    }
     const relay = xml.connect({ action: this.endpoint(attempt, "end"), method: "POST" }).conversationRelay({
       url: this.endpoint(attempt, "relay"), welcomeGreeting: attempt.opening, language: this.settings.language,
       interruptible: "speech", preemptible: true, applicationReconnect: false,
+      ...(attempt.kind === "personal" ? { dtmfDetection: true } : {}),
     });
     relay.parameter({ name: "attempt", value: attempt.nonce });
     xml.hangup(); return xml.toString();

@@ -14,7 +14,7 @@
     "instamart:setup": "tsx src/shopping-setup.ts instamart",
     "calling:service": "tsx src/calling-worker.ts",
     "calling:check": "tsx src/calling-check.ts",
-    "calling:test": "node --import tsx ops/probes/calling-checks.mjs"
+    "calling:test": "node ops/probes/calling-all.mjs"
   },
   "type": "module",
   "private": true,

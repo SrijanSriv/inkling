@@ -2,6 +2,8 @@ import { feedbackBoundary, handleFeedback } from "./feedback.js";
 import { recordIssue, startReliabilityRetention } from "./reliability-store.js";
 import { commandHelp } from "./command-help.js";
 import { callMessage, callingAvailable, callingBoundary, requestCall } from "./calling-client.js";
+import { startOwnerCallBridge, type OwnerPhoneTurn } from "./calling-owner.js";
+import { speechText } from "./speech-gateway.js";
 import { startCommandAnnouncements } from "./command-announcements.js";
 import { articleAudio, articleAudioEnabled, createArticleOffer, articleOfferFor, articleOfferYes, articleOfferFollowup, isArticleOfferId } from "./article-audio.js";
 import { shoppingErrorReply } from "./shopping-replies.js";
@@ -39,10 +41,12 @@ import { linkPersonal as startLinking, personalConnected, setBotPhone, startPers
 import { startAnalytics, stopAnalytics } from "./analytics.js";
 import type { WAMessageKey } from "baileys";
 
-type Queued = { msg: InboundMessage; user: User; workflow?: boolean };
+type MessageQueued = { msg: InboundMessage; user: User; workflow?: boolean };
+type Queued = MessageQueued | { phone: OwnerPhoneTurn; resolve: (text: string) => void; reject: (error: Error) => void; enqueuedAt: number };
 
 // Messages that arrive while the assistant is still working on a chat's last one get answered together.
 const queues = new Map<string, { busy: boolean; pending: Queued[] }>();
+let ownerCallBridge: { close: () => void } | undefined;
 const roomSpeech = new RoomSpeech({muted:microphonePhysicalMuted});
 for(const signal of ["SIGTERM","SIGINT"] as const)process.once(signal,()=>roomSpeech.interrupt());
 
@@ -183,6 +187,7 @@ function enqueue(msg: InboundMessage, user: User, workflow = false): void {
  */
 async function handOver(): Promise<void> {
   handingOver = true;
+  ownerCallBridge?.close();
   log.info("a newer copy is starting: finishing replies in progress, then handing over WhatsApp");
   const until = Date.now() + 45_000;
   while ([...queues.values()].some((q) => q.busy) && Date.now() < until) await pause(500);
@@ -195,6 +200,22 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
   while (queue.pending.length && !handingOver) {
     // Workflow entries use the same serial chat queue, but never mix with human requests.
     const first = queue.pending[0];
+    if ("phone" in first) {
+      queue.pending.shift();
+      try {
+        const input = first.phone, user = getUsers().find(u => u.id === input.owner && u.owner);
+        if (!user || Date.now() - first.enqueuedAt > 15000 || !await input.valid()) throw new Error("Personal call turn expired");
+        const chat = { id: user.id, user }, jid = `${user.phone}@s.whatsapp.net`;
+        const actions = chatActions(chat, jid);
+        const reply = await respond(chat, [{ source: "phone", requestId: `PHONE${input.id}`, text: input.text, images: [], at: new Date(),
+          microphone: { doneAt: first.enqueuedAt, transcriptionMs: 0, warning: input.warning } }], actions, undefined, { signal: input.signal, valid: input.valid });
+        if (!await input.valid() || !reply) throw new Error("Personal call turn interrupted");
+        const spoken = speechText(reply);
+        if (spoken) first.resolve(spoken);
+        else { await sendReply(jid, reply); first.resolve("I've sent the full answer to your private WhatsApp so you can read it there."); }
+      } catch { first.reject(new Error("Personal call turn unavailable")); }
+      continue;
+    }
     if (first.msg.audioError) {
       queue.pending.shift();
       startedPending([first.msg]);
@@ -223,8 +244,9 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       finally { if (delivered) startedPending([msg]); }
       continue;
     }
-    const boundary = queue.pending.findIndex(item => item.workflow || feedbackBoundary(feedbackWords(item.msg), item.msg.replyToId) || isArticleOfferId(item.msg.replyToId) || item.msg.audioError || item.msg.source === "microphone" || shoppingApprovalCandidate(item.msg.typedText??item.msg.text) || callingBoundary(item.msg.typedText??item.msg.text));
-    const batch = queue.pending.splice(0, first.msg.source === "microphone" || feedbackBoundary(feedbackWords(first.msg), first.msg.replyToId) || isArticleOfferId(first.msg.replyToId) || shoppingApprovalCandidate(first.msg.typedText??first.msg.text) || callingBoundary(first.msg.typedText??first.msg.text) ? 1 : boundary < 0 ? queue.pending.length : boundary);
+    const boundary = queue.pending.findIndex(item => "phone" in item || item.workflow || feedbackBoundary(feedbackWords(item.msg), item.msg.replyToId) || isArticleOfferId(item.msg.replyToId) || item.msg.audioError || item.msg.source === "microphone" || shoppingApprovalCandidate(item.msg.typedText??item.msg.text) || callingBoundary(item.msg.typedText??item.msg.text));
+    const batch = queue.pending.splice(0, first.msg.source === "microphone" || feedbackBoundary(feedbackWords(first.msg), first.msg.replyToId) || isArticleOfferId(first.msg.replyToId) || shoppingApprovalCandidate(first.msg.typedText??first.msg.text) || callingBoundary(first.msg.typedText??first.msg.text) ? 1 : boundary < 0 ? queue.pending.length : boundary)
+      .map(item => { if ("phone" in item) throw new Error("Phone turns cannot be batched with WhatsApp messages"); return item; });
     startedPending(batch.map((b) => b.msg));
     const { msg: last, user } = batch.at(-1)!;
     const { chatJid } = last;
@@ -629,6 +651,22 @@ const owner = getUsers().find((u) => u.owner);
 if (owner) startCodingNotifications(owner.id, notifyPerson(owner), () => link.connected);
 if (owner) startOperationNotifications(owner.id, notifyPerson(owner), () => link.connected);
 if (callingAvailable()) {
+  void startOwnerCallBridge({
+    available: () => link.connected && !handingOver,
+    deliver: async (id, text) => {
+      const user = getUsers().find(u => u.id === id && u.owner);
+      if (!user || !link.connected || handingOver) throw new Error("Private call verification unavailable");
+      await sendText(`${user.phone}@s.whatsapp.net`, text);
+    },
+    converse: turn => new Promise((resolve, reject) => {
+      if (!link.connected || handingOver || turn.signal.aborted) return reject(new Error("Personal call unavailable"));
+      const queue = queues.get(turn.owner) ?? { busy: false, pending: [] };
+      if (queue.pending.some(item => "phone" in item)) return reject(new Error("A phone turn is already queued"));
+      queues.set(turn.owner, queue); queue.pending.push({ phone: turn, resolve, reject, enqueuedAt: Date.now() });
+      if (!queue.busy) void drain(turn.owner, queue);
+    }),
+  }).then(bridge => { ownerCallBridge = bridge; }).catch(() => log.warn("Personal call bridge unavailable"));
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => ownerCallBridge?.close());
   let busy = false;
   setInterval(() => {
     if (busy || !link.connected || handingOver) return;

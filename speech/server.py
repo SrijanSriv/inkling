@@ -271,7 +271,16 @@ class Handler(BaseHTTPRequestHandler):
                 ready = response.status == 200 and Path(MODEL).is_file()
         except Exception:
             ready = False
-        return self.answer(200 if ready else 503, {'ready': ready, 'engine': 'whisper.cpp', 'incremental': INCREMENTAL is not None})
+        microphone_ready = False
+        if MIC_UPSTREAM:
+            try:
+                with urllib.request.urlopen(MIC_UPSTREAM+'/health', timeout=2) as response:
+                    microphone_ready = response.status == 200
+            except Exception:
+                pass
+        return self.answer(200 if ready else 503, {'ready': ready, 'engine': 'whisper.cpp', 'incremental': INCREMENTAL is not None,
+            'microphoneReady': microphone_ready, 'synthesisConfigured': SYNTHESIS is not None,
+            'synthesisRecoveryRequired': bool(SYNTHESIS and SYNTHESIS.faulted)})
 
     def do_POST(self):
         global unavailable_until

@@ -2,8 +2,11 @@ import { createServer, type IncomingMessage } from "node:http";
 import { createServer as createControlServer, type Socket } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
-import { Calling } from "./calling.js";
-import { PhoneConversation, type PhoneModel } from "./calling-conversation.js";
+import { Calling, type CallAttempt } from "./calling.js";
+import { type PhoneModel, type PhoneTurn } from "./calling-conversation.js";
+import { callDialogue, type CallDialogue } from "./calling-dialogue.js";
+import { attachLocalCall } from "./calling-media.js";
+import { transcribeCall, synthesizeCall } from "./calling-speech.js";
 import { TwilioCalls } from "./calling-twilio.js";
 import { callCommand } from "./calling-types.js";
 
@@ -79,16 +82,28 @@ export function callingServer(calls: Calling, transport: TwilioCalls, model?: Ph
   server.requestTimeout = 10000; server.headersTimeout = 10000;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16000, perMessageDeflate: false });
   server.on("upgrade", (req, socket, head) => {
-    const match = /^\/calls\/([A-Za-z0-9_-]{32})\/relay$/.exec(req.url || "");
+    const match = /^\/calls\/([A-Za-z0-9_-]{32})\/(relay|media)$/.exec(req.url || "");
     const signature = req.headers["x-twilio-signature"];
     const attempt = match ? calls.attempt(match[1]) : undefined;
     if (!match || typeof signature !== "string" || !transport.verified(signature, req.url!, {}, true) || !attempt
       || attempt.cancelRequested || attempt.progress.state === "ended" || attempt.session || streams.has(match[1])) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return;
     }
+    if ((match[2] === "media") !== (attempt.speech === "local")) { socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return; }
     wss.handleUpgrade(req, socket, head, ws => {
       const nonce = match[1]; streams.set(nonce, ws);
-      let conversation: PhoneConversation | undefined, joined = false, finished = false, ending = false, pending = "", messageCount = 0;
+      if (match[2] === "media") {
+        let bound: CallAttempt | undefined, session = "";
+        attachLocalCall(ws, { attempt, accountSid: calls.settings.accountSid,
+          connect: (sid, stream) => { session = stream; bound = calls.connect(nonce, { accountSid: calls.settings.accountSid, from: calls.settings.from, to: attempt.to, sid }, stream); },
+          dialogue: () => { if (!bound) throw new Error("Call stream is not bound"); return callDialogue(bound, session, model); },
+          active: () => { const current = calls.attempt(nonce); return !!current && !current.cancelRequested && current.progress.state !== "ended"; },
+          finished: summary => { streams.delete(nonce); void calls.conversationEnded(nonce, summary).catch(() => {}); },
+          transcribe: transcribeCall, synthesize: synthesizeCall,
+        }); return;
+      }
+      let conversation: CallDialogue | undefined, joined = false, finished = false, ending = false, pending = "", messageCount = 0;
+      let keypad = Promise.resolve();
       let lastSpoke = Date.now(), closeAfter: ReturnType<typeof setTimeout> | undefined;
       const finish = () => {
         if (finished) return; finished = true; clearTimeout(setupTimer); clearInterval(watchdog); clearTimeout(closeAfter);
@@ -102,6 +117,12 @@ export function callingServer(calls: Calling, transport: TwilioCalls, model?: Ph
         if (!current || current.cancelRequested || current.progress.state === "ended" || Date.now() > attempt.startedAt + (attempt.maxSeconds + 35) * 1000 || Date.now() - lastSpoke > 45000) finish();
       }, 1000);
       ws.on("error", finish); ws.on("close", finish);
+      const speak = (turn: PhoneTurn | undefined) => {
+        if (!turn || finished || ending || ws.readyState !== WebSocket.OPEN) return;
+        lastSpoke = Date.now();
+        ws.send(JSON.stringify({ type: "text", token: turn.say, last: true, interruptible: true, preemptible: true }));
+        if (turn.end) { ending = true; closeAfter = setTimeout(finish, Math.min(60000, Math.max(4000, turn.say.split(/\s+/).length * 600 + 2000))); }
+      };
       ws.on("message", (raw, binary) => {
         if (finished || ending) return;
         if (binary || ++messageCount > 500 || ws.bufferedAmount > 32000) { finish(); return; }
@@ -110,25 +131,22 @@ export function callingServer(calls: Calling, transport: TwilioCalls, model?: Ph
           if (message.type === "setup") {
             if (joined || message.customParameters.attempt !== nonce) throw new Error("Duplicate or mismatched setup");
             const bound = calls.connect(nonce, { accountSid: message.accountSid, from: message.from, to: message.to, sid: message.callSid }, message.sessionId);
-            joined = true; clearTimeout(setupTimer); conversation = new PhoneConversation(bound, model); return;
+            joined = true; clearTimeout(setupTimer); conversation = callDialogue(bound, message.sessionId, model); return;
           }
           if (!conversation) throw new Error("Setup required");
           if (message.type === "interrupt") { conversation.interrupt(message.utteranceUntilInterrupt); return; }
           if (message.type === "error") { finish(); return; }
+          if (message.type === "dtmf") {
+            lastSpoke = Date.now();
+            keypad = keypad.then(async () => { if (!finished) speak(await conversation?.digit(message.digit)); }).catch(finish);
+            return;
+          }
           if (message.type !== "prompt") return;
           lastSpoke = Date.now();
           if (!message.last) { pending = message.voicePrompt; conversation.pause(); return; }
           const text = message.voicePrompt.trim() || pending.trim(); pending = "";
           if (!text) return;
-          void conversation.prompt(text).then(turn => {
-            if (!turn || finished || ws.readyState !== WebSocket.OPEN) return;
-            lastSpoke = Date.now();
-            ws.send(JSON.stringify({ type: "text", token: turn.say, last: true, interruptible: true, preemptible: true }));
-            if (turn.end) {
-              ending = true;
-              closeAfter = setTimeout(finish, Math.min(60000, Math.max(4000, turn.say.split(/\s+/).length * 600 + 2000)));
-            }
-          }).catch(() => { if (!finished) finish(); });
+          void conversation.prompt(text).then(speak).catch(() => { if (!finished) finish(); });
         } catch { finish(); }
       });
     });

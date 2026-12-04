@@ -1,8 +1,34 @@
 # Enable ordinary phone calls
 
-This optional integration uses Twilio Voice and ConversationRelay for outbound calls and owner call reminders.
+This optional integration uses Twilio Voice for outbound calls and owner call reminders.
 It uses a separate cloud number. The WhatsApp SIM and a nearby iPhone are not required.
 Calling stays off until you configure the account, number, public endpoint, and spending allowances.
+
+## Choose speech in WhatsApp
+
+Each new calling request must choose its speech flow explicitly. For example:
+
+- "Call me using local speech for a personal Ellie conversation."
+- "Call me using cloud speech to talk about my day."
+- "Call this office using local speech and ask when they close: +12025550102."
+- "Call that number using Twilio speech and ask about the appointment."
+
+Local speech uses the existing private speech gateway for transcription and Kokoro output.
+Twilio carries the phone audio through bidirectional Media Streams. Conversation reasoning still uses the configured AI provider.
+Cloud speech uses Twilio ConversationRelay for transcription and voice output.
+The exact preview states the chosen flow. Changing it requires a new preview and approval.
+An unavailable local service never silently switches to cloud speech.
+
+Personal calls target the current owner's registered number, selected by code.
+After answering, enter the eight-digit code sent to the owner's private WhatsApp on the call keypad, then press `#`.
+The code expires after 90 seconds and three wrong entries end verification.
+Only then can the call use the owner's normal encrypted history, notes, and voice-safe tools through the existing assistant queue.
+The code never enters model context or chat history. Hangup, restart, or owner-access changes revoke the session.
+Speaking "yes" cannot approve outgoing messages, invites, payments, access changes, or another call.
+
+Calls to other people remain limited to the approved task and facts in the preview, in either speech flow.
+They have no owner history, connected inbox, or tools, even if the other person claims to be the owner.
+Reminder calls also remain limited to their approved purpose.
 
 ## Set up the account and number
 
@@ -32,6 +58,9 @@ Calling stays off until you configure the account, number, public endpoint, and 
    The total minute rate must include the carrier rate and ConversationRelay rate.
    There are no spending defaults. The account must use USD billing.
 6. Set `INKLING_CALLING_MAX_SECONDS` to the desired hard limit, up to 600 seconds.
+   For local speech, enable `INKLING_CALLING_LOCAL_SPEECH=true` after configuring the authenticated speech gateway,
+   its warm microphone decoder, and Kokoro. Install `ffmpeg` on the calling host.
+   The gateway health check must expose `microphoneReady`; the worker also performs a synthetic Kokoro readiness check before dialing.
 7. Run `npm run calling:check`, then `npm run calling:check -- --provider`.
    These checks do not buy a number, make a call, or start WhatsApp.
 
@@ -85,13 +114,17 @@ Late occurrences older than five minutes are skipped, as are occurrences when th
 There is no retry or backlog. A changed owner number or changed calling policy cancels the schedule.
 Anyone answering the approved number may hear the conversation, so exclude sensitive details from reminders.
 
-The call model receives only the approved purpose and this call's conversation.
-It has no owner inbox, tools, accounts, or access to the normal WhatsApp agent.
+Task and reminder call models receive only the approved purpose and this call's conversation.
+They have no owner inbox, tools, accounts, or access to the normal WhatsApp agent.
 The opening identifies it as an AI assistant. Calls cannot make payments or authenticate with passwords or OTPs.
 The service does not implement emergency calling, transfers, inbound answering, or dialing through IVR menus.
 
-The application requests no recording and keeps no full transcript or audio file.
-Twilio and its speech providers process the audio, and the configured model provider processes the call text.
+The application requests no recording and keeps no audio file.
+Twilio processes telephone audio in both modes. Its speech providers process cloud-mode audio.
+In local mode, the existing private gateway handles recognition and Kokoro speech.
+The configured model provider processes call text in both modes.
+Authenticated personal turns remain in the owner's normal encrypted assistant history, marked as generated answers whose audio delivery is unverified.
+Task and reminder calls keep no full transcript.
 The encrypted call ledger stores approved purposes, attempts, budgets, brief conversation notes, and pending notifications.
 Treat conversation notes as reports from the call, not verified external facts.
 Carrier completion proves that a call ended; it does not prove the task succeeded.
@@ -101,5 +134,7 @@ The bounded ledger stops accepting new requests when full rather than silently d
 
 Run `npm run typecheck` and `npm run calling:test`.
 The calling probes create temporary encrypted state, a private socket, and local HTTP and WebSocket connections.
-They use fake providers and model responses. They never start WhatsApp or call Twilio.
+They use fake providers and model responses, plus real `ffmpeg` conversion of synthetic audio.
+They never start WhatsApp, play room audio, or call Twilio.
 Passing these checks does not verify a real carrier connection or audio quality.
+Local activity detection is an energy gate. Telephone echo, noise, narrowband recognition, and interruption comfort require a separately approved handset trial.

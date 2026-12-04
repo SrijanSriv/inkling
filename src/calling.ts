@@ -5,7 +5,7 @@ import { z } from "zod";
 import { seal, unseal } from "./secrets.js";
 import { nextDue } from "./reminders.js";
 import { friendlyTime, zonedToUtc } from "./time.js";
-import { callCommand, callPlan, callSid, phoneNumber, type ApprovalEvidence, type CallCommand, type CallPlan, type CallReply, type CallingSettings } from "./calling-types.js";
+import { callCommand, callPlan, callSpeech, callSid, phoneNumber, type ApprovalEvidence, type CallCommand, type CallPlan, type CallReply, type CallingSettings } from "./calling-types.js";
 
 const carrierStatus = z.enum(["queued", "initiated", "ringing", "in-progress", "completed", "busy", "failed", "no-answer", "canceled"]);
 const terminal = new Set(["completed", "busy", "failed", "no-answer", "canceled"]);
@@ -23,10 +23,11 @@ const phase = z.discriminatedUnion("state", [
   z.object({ state: z.literal("approved") }),
   z.object({ state: z.literal("cancelled") }),
 ]);
+const savedPlan = z.preprocess(value => value && typeof value === "object" && !("speech" in value) ? { ...value, speech: "cloud" } : value, callPlan);
 const jobSchema = z.object({ id: z.string(), owner: z.string(), source: z.string(), signature: z.string(), to: phoneNumber,
-  plan: callPlan, opening: z.string().max(800), timezone: z.string(), policy: z.string(), createdAt: z.number(), phase });
+  plan: savedPlan, opening: z.string().max(800), timezone: z.string(), policy: z.string(), createdAt: z.number(), phase });
 const attemptSchema = z.object({ id: z.string(), job: z.string(), owner: z.string(), nonce: z.string(), to: phoneNumber,
-  goal: z.string(), opening: z.string(), kind: z.enum(["task", "reminder"]), maxSeconds: z.number(), startedAt: z.number(),
+  goal: z.string(), opening: z.string(), kind: z.enum(["personal", "task", "reminder"]), speech: callSpeech.default("cloud"), maxSeconds: z.number(), startedAt: z.number(),
   reserved: z.number(), progress, cancelRequested: z.boolean(), session: z.string().optional(), summary: z.string().max(3500).optional(), lastSequence: z.number().default(-1) });
 const stateSchema = z.object({ next: z.number().int().nonnegative(), jobs: z.array(jobSchema).max(500), attempts: z.array(attemptSchema).max(2000),
   events: z.array(z.object({ id: z.string(), owner: z.string(), text: z.string().max(6000) })).max(100) });
@@ -53,7 +54,13 @@ export class Calling {
       this.state = { next: 0, jobs: [], attempts: [], events: [] };
     }
     this.policy = createHash("sha256").update(JSON.stringify([settings.accountSid, settings.from, settings.publicUrl,
+      settings.maxSeconds, settings.ratePerMinute, settings.relayRatePerMinute, settings.dailyBudget, settings.perCallBudget, settings.countryPrefixes, settings.language, settings.localSpeech, "speech-choice-v1"])).digest("hex");
+    const legacyPolicy = createHash("sha256").update(JSON.stringify([settings.accountSid, settings.from, settings.publicUrl,
       settings.maxSeconds, settings.ratePerMinute, settings.relayRatePerMinute, settings.dailyBudget, settings.perCallBudget, settings.countryPrefixes, settings.language])).digest("hex");
+    for (const job of this.state.jobs) if (!job.signature.includes('"speech":') && job.plan.speech === "cloud" && job.policy === legacyPolicy) {
+      if (job.phase.state === "pending" || job.phase.state === "presenting") job.phase = { state: "cancelled" };
+      else job.policy = this.policy;
+    }
     for (const attempt of this.state.attempts) if (attempt.progress.state !== "ended") {
       attempt.progress = { state: "unknown", ...("sid" in attempt.progress ? { sid: attempt.progress.sid } : {}) };
       delete attempt.session;
@@ -86,7 +93,9 @@ export class Calling {
   private reservation(seconds: number): number { return Math.ceil(seconds / 60) * this.settings.ratePerMinute; }
   private preview(job: z.infer<typeof jobSchema>): string {
     const schedule = job.plan.kind === "reminder" ? `\nWhen: ${friendlyTime(zonedToUtc(job.plan.when, job.timezone), job.timezone)} (${job.timezone}), ${job.plan.repeat === "none" ? "once" : job.plan.repeat}. Missed occurrences are skipped, never redialed.` : "";
-    return `${job.id} · Call from ${this.settings.from} to ${job.to}\nPurpose: ${job.plan.goal}${schedule}\nOpening: ${job.opening}\nLimit: ${job.plan.maxSeconds} seconds; voice allowance $${this.reservation(job.plan.maxSeconds).toFixed(2)} per attempt at the configured rate estimate. Existing model usage, taxes and number rental are separate.\nCall audio is processed by Twilio; no recording is requested. Only this purpose is shared with the call model.\nReply yes ${job.id} in a later typed message to ${job.plan.kind === "reminder" ? "enable this reminder schedule" : "make one attempt"}, or cancel ${job.id}. Approval expires in 30 minutes.`;
+    const speech = job.plan.speech === "local" ? "Local speech: local transcription and Kokoro through your private speech gateway. Phone audio still travels through Twilio." : "Cloud speech: Twilio ConversationRelay handles transcription and speaking.";
+    const context = job.plan.kind === "personal" ? "Personal Ellie conversation. Private context is unlocked only after the fresh WhatsApp code is entered on this call\'s keypad. Voice cannot approve outgoing actions." : "Task-only conversation: only this approved purpose is shared, with no private Ellie history or tools.";
+    return `${job.id} · Call from ${this.settings.from} to ${job.to}\nPurpose: ${job.plan.goal}${schedule}\n${speech}\n${context}\nOpening: ${job.opening}\nLimit: ${job.plan.maxSeconds} seconds; voice allowance $${this.reservation(job.plan.maxSeconds).toFixed(2)} per attempt at the configured rate estimate. Existing model usage, taxes and number rental are separate.\nNo recording is requested. Conversation reasoning uses your configured AI provider. A failed speech service never switches to the other flow automatically.\nReply yes ${job.id} in a later typed message to ${job.plan.kind === "reminder" ? "enable this reminder schedule" : "make one attempt"}, or cancel ${job.id}. Approval expires in 30 minutes.`;
   }
 
   async handle(input: CallCommand): Promise<CallReply> {
@@ -95,6 +104,11 @@ export class Calling {
     if (command.action === "status") return { ok: true, text: this.status(user.id) };
     if (command.action === "events") return { ok: true, text: "", events: this.state.events.filter(e => e.owner === user.id).slice(0, 10).map(({ id, text }) => ({ id, text })) };
     if (command.action === "ack") { this.state.events = this.state.events.filter(e => e.owner !== user.id || e.id !== command.id); this.persist(); return { ok: true, text: "Acknowledged." }; }
+    if (command.action === "session") {
+      const a = this.attempt(command.nonce);
+      if (!a || a.owner !== user.id || a.kind !== "personal" || a.session !== command.session || a.cancelRequested || a.progress.state !== "bound" || a.progress.status !== "in-progress" || a.to !== `+${user.phone}`) return { ok: false, text: "Personal call session is not active." };
+      return { ok: true, text: "", session: { id: a.job, owner: user.id, kind: "personal" } };
+    }
     if (command.action === "prepare") return this.prepare(user, command.requestId, command.plan);
     const job = this.state.jobs.find(j => j.owner === user.id && j.id === command.id);
     if (!job) throw new Error("No such call request here. Use /calls for current requests.");
@@ -127,6 +141,7 @@ export class Calling {
       job.phase = { state: "scheduled", nextAt }; this.persist();
       return { ok: true, text: `${job.id}: call reminder enabled. It calls only your approved number, with no redial. Cancel it with cancel ${job.id}.` };
     }
+    if (job.plan.kind === "personal" && `+${user.phone}` !== job.to) throw new Error("Your registered number changed. Ask for a new personal-call preview.");
     this.checkBudget(job.plan.maxSeconds);
     job.phase = { state: "approved" };
     const attempt = this.reserve(job);
@@ -143,12 +158,13 @@ export class Calling {
     }
     if (this.state.jobs.length >= 500 || this.state.attempts.length >= 2000) throw new Error("Calling history is full; an operator must archive resolved records before adding more.");
     if (plan.maxSeconds > this.settings.maxSeconds) throw new Error(`The configured maximum is ${this.settings.maxSeconds} seconds.`);
-    const to = phoneNumber.parse(plan.kind === "reminder" ? `+${user.phone}` : plan.to);
+    const to = phoneNumber.parse(plan.kind !== "task" ? `+${user.phone}` : plan.to);
+    if (plan.speech === "local" && !this.settings.localSpeech) throw new Error("Local phone speech is not configured. Choose cloud speech explicitly, or finish local setup.");
     if (to === this.settings.from || !this.settings.countryPrefixes.some(prefix => to.startsWith(`+${prefix}`))) throw new Error("That destination is not enabled in the calling configuration.");
     if (this.reservation(plan.maxSeconds) > this.settings.perCallBudget) throw new Error("That call exceeds the configured per-call voice allowance.");
     if (plan.kind === "reminder") { const due = zonedToUtc(plan.when, user.timezone).getTime(); if (!Number.isFinite(due) || due <= this.now()) throw new Error("Choose a future local reminder time."); }
     const job: z.infer<typeof jobSchema> = { id: `C${++this.state.next}`, owner: user.id, source, signature, to, plan,
-      opening: `Hi, I'm an AI assistant calling about a request. Is now a good time?`, timezone: user.timezone,
+      opening: plan.kind === "personal" ? "Hi, this is your AI assistant. To start your private conversation, enter the one-time code sent to your WhatsApp using your phone keypad, then press hash." : `Hi, I'm an AI assistant calling about a request. Is now a good time?`, timezone: user.timezone,
       policy: this.policy, createdAt: this.now(), phase: { state: "presenting" } };
     this.state.jobs.push(job); this.persist();
     return { ok: true, id: job.id, text: this.preview(job) };
@@ -166,13 +182,14 @@ export class Calling {
   private reserve(job: z.infer<typeof jobSchema>): CallAttempt {
     if (this.state.attempts.length >= 2000) throw new Error("Calling history is full.");
     const attempt: CallAttempt = { id: `${job.id}-${randomBytes(8).toString("hex")}`, job: job.id, owner: job.owner, nonce: randomBytes(24).toString("base64url"),
-      to: job.to, goal: job.plan.goal, opening: job.opening, kind: job.plan.kind, maxSeconds: job.plan.maxSeconds,
+      to: job.to, goal: job.plan.goal, opening: job.opening, kind: job.plan.kind, speech: job.plan.speech, maxSeconds: job.plan.maxSeconds,
       startedAt: this.now(), reserved: this.reservation(job.plan.maxSeconds), progress: { state: "submitting" }, cancelRequested: false, lastSequence: -1 };
     this.state.attempts.push(attempt); this.persist(); return attempt;
   }
   private async submit(attempt: CallAttempt): Promise<void> {
     try {
-      this.authorize(attempt.owner);
+      const user = this.authorize(attempt.owner);
+      if (attempt.kind === "personal" && `+${user.phone}` !== attempt.to) throw new CallRejected("Owner number changed.");
       if (attempt.cancelRequested) { attempt.progress = { state: "ended", status: "cancelled-before-submission" }; this.persist(); return; }
       const result = await this.provider.create(attempt);
       this.bind(attempt, { accountSid: this.settings.accountSid, from: this.settings.from, to: attempt.to, sid: result.sid });
@@ -183,7 +200,7 @@ export class Calling {
       if (attempt.cancelRequested) await this.stop(attempt);
     } catch (error) {
       if (attempt.progress.state === "submitting") attempt.progress = error instanceof CallRejected ? { state: "ended", status: "rejected" } : { state: "unknown" };
-      this.event(attempt.owner, `${attempt.job}: ${attempt.progress.state === "ended" ? "the carrier rejected the call" : "call submission could not be verified"}. No redial will be made. Check /calls and the provider console before trying a new request.`);
+      this.event(attempt.owner, `${attempt.job}: ${attempt.progress.state === "ended" ? "the call was not started or was rejected" : "call submission could not be verified"}. No redial will be made. Check /calls and the provider console before trying a new request.`);
       try { this.persist(); } catch {}
     }
   }
@@ -207,7 +224,9 @@ export class Calling {
   }
   connect(nonce: string, identity: CallIdentity, session: string): CallAttempt {
     const attempt = this.attempt(nonce); if (!attempt || attempt.progress.state === "ended" || attempt.session || attempt.cancelRequested) throw new Error("Call stream is not available");
-    this.authorize(attempt.owner); this.bind(attempt, identity);
+    const user = this.authorize(attempt.owner);
+    if (attempt.kind === "personal" && `+${user.phone}` !== attempt.to) throw new Error("Owner number changed");
+    this.bind(attempt, identity);
     attempt.progress = { state: "bound", sid: identity.sid, status: "in-progress" }; attempt.session = session; this.persist();
     return structuredClone(attempt);
   }

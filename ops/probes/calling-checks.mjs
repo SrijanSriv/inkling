@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import twilio from 'twilio';
 import { WebSocket } from 'ws';
 
@@ -33,7 +34,7 @@ fs.writeFileSync(path.join(scratch, 'users.json'), JSON.stringify({ users: [owne
 const load = name => import(pathToFileURL(path.join(root, 'src', name)).href);
 const { Calling, CallRejected } = await load('calling.ts');
 const { callingSettings } = await load('calling-types.ts');
-const { unseal } = await load('secrets.ts');
+const { seal, unseal } = await load('secrets.ts');
 const { TwilioCalls } = await load('calling-twilio.ts');
 const { PhoneConversation, phoneModel } = await load('calling-conversation.ts');
 const { callingServer, callingControl } = await load('calling-server.ts');
@@ -58,7 +59,7 @@ function fixture(overrides = {}, providerOverrides = {}) {
   const handle = command => calls.handle({ actor: owner.id, ...command });
   const evidence = extra => ({ id: `approval-${++serial}`, at: now, plain: true, forwarded: false, audio: false, private: true, ...extra });
   const prepare = (plan = { kind: 'task', to: '+12025550102', goal: 'Ask whether the public office is open.', maxSeconds: 60 }) =>
-    handle({ action: 'prepare', requestId: `source-${++serial}`, plan });
+    handle({ action: 'prepare', requestId: `source-${++serial}`, plan: { speech: 'cloud', ...plan } });
   const shown = async id => { await handle({ action: 'shown', id }); now += 1000; };
   const approve = id => handle({ action: 'approve', id, evidence: evidence() });
   return { calls, file, created, stopped, provider, configured, handle, evidence, prepare, shown, approve,
@@ -68,6 +69,38 @@ const identity = to => ({ accountSid: settings.accountSid, from: settings.from, 
 async function check(name, run) { await run(); results.push(name); console.log(`PASS ${name}`); }
 
 try {
+  await check('personal context requires its live bound owner call and current number', async () => {
+    const f = fixture(), p = await f.prepare({ kind: 'personal', speech: 'cloud', goal: 'Talk with Ellie', maxSeconds: 60 });
+    await f.shown(p.id); await f.approve(p.id); await settle();
+    const a = f.created[0], session = 'personal-session';
+    const access = extra => f.handle({ action: 'session', nonce: a.nonce, session, ...extra });
+    assert.equal((await access()).ok, false);
+    f.calls.connect(a.nonce, identity(a.to), session);
+    assert.equal((await access()).session.owner, owner.id);
+    assert.equal((await access({ session: 'wrong' })).ok, false);
+    f.setOwner({ ...owner, phone: '12025550109' }); assert.equal((await access()).ok, false);
+    f.setOwner(owner); await f.handle({ action: 'cancel', id: p.id }); assert.equal((await access()).ok, false);
+    const g = fixture(), q = await g.prepare({ kind: 'task', to: '+' + owner.phone, goal: 'A task only', maxSeconds: 60 });
+    await g.shown(q.id); await g.approve(q.id); await settle(); const task = g.created[0];
+    g.calls.connect(task.nonce, identity(task.to), session);
+    assert.equal((await g.handle({ action: 'session', nonce: task.nonce, session })).ok, false);
+  });
+  await check('legacy cloud schedules survive but legacy unapproved previews expire', async () => {
+    const f = fixture(); await f.prepare();
+    const state = JSON.parse(unseal(fs.readFileSync(f.file, 'utf8'))), job = state.jobs[0];
+    delete job.plan.speech; job.signature = JSON.stringify(job.plan);
+    job.policy = createHash('sha256').update(JSON.stringify([settings.accountSid, settings.from, settings.publicUrl,
+      settings.maxSeconds, settings.ratePerMinute, settings.relayRatePerMinute, settings.dailyBudget, settings.perCallBudget, settings.countryPrefixes, settings.language])).digest('hex');
+    const scheduled = structuredClone(job); scheduled.id = 'C2'; scheduled.phase = { state: 'scheduled', nextAt: f.now() + 60000 };
+    state.jobs.push(scheduled); fs.writeFileSync(f.file, seal(JSON.stringify(state)));
+    new Calling(f.configured, f.file, f.provider, () => owner, f.now);
+    const migrated = JSON.parse(unseal(fs.readFileSync(f.file, 'utf8')));
+    assert.equal(migrated.jobs[0].phase.state, 'cancelled');
+    assert.equal(migrated.jobs[1].phase.state, 'scheduled');
+    assert.equal(migrated.jobs[1].plan.speech, 'cloud');
+    assert.notEqual(migrated.jobs[1].policy, job.policy);
+    assert.equal(f.created.length, 0);
+  });
   await check('only a later private typed approval can submit once', async () => {
     const f = fixture(), preview = await f.prepare();
     assert.match(preview.text, /AI assistant/); assert.equal(f.created.length, 0);
@@ -182,7 +215,7 @@ try {
     await new Promise(r => control.server.listen(settings.socket, r));
     try {
       assert(callingBoundary('yes C1')); assert(callingBoundary('yes C1 and send the email'));
-      const p = await requestCall({ action: 'prepare', actor: owner.id, requestId: 'ipc-preview', plan: { kind: 'task', to: '+12025550102', goal: 'Ask office hours.', maxSeconds: 60 } });
+      const p = await requestCall({ action: 'prepare', actor: owner.id, requestId: 'ipc-preview', plan: { kind: 'task', speech: 'cloud', to: '+12025550102', goal: 'Ask office hours.', maxSeconds: 60 } });
       await requestCall({ action: 'shown', actor: owner.id, id: p.id }); f.advance(1000);
       assert.match(await callMessage(owner.id, owner.id, `yes ${p.id} and send email`, f.evidence()), /cannot be mixed/);
       assert.equal(f.created.length, 0);
