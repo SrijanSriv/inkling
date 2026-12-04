@@ -5,9 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 D=${1:?date}
 export HF_HOME=$HOME/models/ellie-live/hf HF_HUB_OFFLINE=1
-F=frontend/.venv/bin/python
-C=cascade/.venv/bin/python
+F=$PWD/frontend/.venv/bin/python
+C=$PWD/cascade/.venv/bin/python
 R=results
+for p in "$F" "$C"; do [ -x "$p" ] || { echo "missing interpreter $p"; exit 1; }; done
 log() { echo "$(date +%H:%M:%S) $*"; }
 
 if [ -n "${2:-}" ]; then log "waiting for pid $2"; while kill -0 "$2" 2>/dev/null; do sleep 15; done; fi
