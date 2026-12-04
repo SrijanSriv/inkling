@@ -59,3 +59,11 @@ def test_filler_rate_tracks_p():
     f = FillerPicker(p=0.4, rng=random.Random(7))
     used = sum(f.pick(answer_ready_ms=1000) is not None for _ in range(2000))
     assert 500 < used < 800  # p=0.4 minus the "not twice running" rule
+
+
+def test_complete_endings_close_the_sentence():
+    from policy import hanging
+    for done in ["Thank you", "okay, thanks", "Excuse me", "see you", "I love you", "can you help me", "tell me", "I'll come with you", "this is for you", "say it to me"]:
+        assert not hanging(done), done
+    for open_ in ["can you tell me about", "tell me about", "I was talking to you about", "thank you for"]:
+        assert hanging(open_), open_

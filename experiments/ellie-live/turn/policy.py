@@ -26,12 +26,18 @@ HANGING = {
 }
 
 
+# Complete endings whose last word is otherwise a hanging word ("you", "me").
+CLOSED = {"thank you", "thanks", "excuse me", "see you", "love you", "help me", "tell me", "with you", "for you", "to me"}
+
+
 def hanging(transcript: str | None) -> bool:
     """None: no transcript vote. An empty transcript after speech means the recognizer has not caught up (on the
     phone it decoded "Hmm," as nothing or "hm"), so the sentence counts as open."""
     if transcript is None:
         return False
     words = re.findall(r"[a-z']+", transcript.lower())
+    if " ".join(words[-2:]) in CLOSED or words[-1:] == ["thanks"]:
+        return False
     return not words or words[-1] in HANGING
 
 

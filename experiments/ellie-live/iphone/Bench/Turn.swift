@@ -10,10 +10,14 @@ let hangingWords: Set<String> = [
     "matlab", "toh", "aur", "ki", "ke", "ka", "ko", "jo", "par", "lekin", "kyunki", "yaani", "haan", "woh",
 ]
 
+/// Complete endings whose last word is otherwise a hanging word ("you", "me").
+let closedEndings: Set<String> = ["thank you", "thanks", "excuse me", "see you", "love you", "help me", "tell me", "with you", "for you", "to me"]
+
 /// nil: no transcript vote. Empty after speech: the recognizer has not caught up, so the sentence counts as open.
 func hanging(_ transcript: String?) -> Bool {
     guard let transcript else { return false }
     let words = transcript.lowercased().split { !($0.isASCII && ($0.isLetter || $0 == "'")) }
+    if words.last == "thanks" || closedEndings.contains(words.suffix(2).joined(separator: " ")) { return false }
     return words.last.map { hangingWords.contains(String($0)) } ?? true
 }
 
