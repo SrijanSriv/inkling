@@ -23,6 +23,9 @@ struct Rules: Codable {
     var checkAfterMs = 200, recheckEveryMs = 160
     var softProb: Float = 0.5, hardProb: Float = 0.85
     var hardMinSilenceMs = 400, ceilingMs = 1600
+    /// Background voices keep the voice detector on: when the person's words stop changing for this long the turn
+    /// ends anyway. An unchanged sentence ending on a hanging word waits the silence ceiling on top.
+    var staleMs = 1500
 }
 
 struct TurnEvent { let phase: Phase; let silenceMs: Int; let reason: String }
@@ -31,6 +34,7 @@ struct TurnPolicy {
     let rules: Rules
     private(set) var phase = Phase.listening
     private var heard = false, silence = 0, nextCheck: Int
+    private var lastText = "", stale = 0
 
     init(_ rules: Rules) { self.rules = rules; nextCheck = rules.checkAfterMs }
 
@@ -39,6 +43,15 @@ struct TurnPolicy {
     mutating func frame(speech: Bool, ms: Int, prob: Float? = nil, transcript: String? = nil) -> TurnEvent? {
         let r = rules
         if phase == .hardEnd { return nil }
+        if let transcript {
+            let words = transcript.trimmingCharacters(in: .whitespaces)
+            if words != lastText { lastText = words; stale = 0 } else if !words.isEmpty && speech { stale += ms }  // voice over unchanged words: background talk, not a pause
+            let limit = r.staleMs + (hanging(words) ? r.ceilingMs : 0)
+            if speech && !words.isEmpty && stale >= limit {
+                phase = .hardEnd
+                return TurnEvent(phase: .hardEnd, silenceMs: 0, reason: "transcript unchanged")
+            }
+        }
         if speech {
             heard = true
             silence = 0

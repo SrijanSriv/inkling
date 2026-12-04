@@ -50,6 +50,9 @@ class Rules:
     hard_prob: float = 0.85
     hard_min_silence_ms: int = 400  # never commit to speaking before this much silence
     ceiling_ms: int = 1600
+    # Background voices keep the voice detector on. When the person's words stop changing for this long, the turn
+    # ends anyway; an unchanged sentence that ends on a hanging word waits longer (the silence ceiling on top).
+    stale_ms: int = 1500
 
 
 @dataclass
@@ -69,6 +72,8 @@ class TurnPolicy:
         self.heard = False
         self.silence = 0
         self.next_check = self.rules.check_after_ms
+        self.last_text = ""
+        self.stale = 0
 
     def wants_check(self) -> bool:
         """True when the caller should run Smart Turn on this frame."""
@@ -78,6 +83,16 @@ class TurnPolicy:
         r = self.rules
         if self.phase is Phase.HARD_END:
             return None
+        if transcript is not None:
+            words = transcript.strip()
+            if words != self.last_text:
+                self.last_text, self.stale = words, 0
+            elif words and speech:  # only voice over unchanged words counts: background talk, not a pause
+                self.stale += ms
+            limit = r.stale_ms + (r.ceiling_ms if hanging(words) else 0)
+            if speech and words and self.stale >= limit:
+                self.phase = Phase.HARD_END
+                return Event(Phase.HARD_END, 0, "transcript unchanged")
         if speech:
             self.heard = True
             self.silence = 0

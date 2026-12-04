@@ -26,7 +26,15 @@ def hesitation_prefixes() -> dict[str, str]:
     return {u.replace("|", "").replace("  ", " "): u.split("|")[0].strip() for u in utts if "|" in u}
 
 
-def run(det: TurnDetector, rules: Rules, turns, audio, prefixes, use_text: bool) -> dict:
+def growing(text: str, i: int, end: int) -> str:
+    """The words said so far, revealed evenly over the turn: a recognizer's transcript grows, it is not known
+    up front. Needed by the unchanged-transcript rule, which a full-sentence stand-in would trip at once."""
+    words = text.split()
+    k = min(len(words), int(len(words) * (i + FRAME) / max(end, 1)) + 1)
+    return " ".join(words[:k])
+
+
+def run(det: TurnDetector, rules: Rules, turns, audio, prefixes, use_text: bool, grow: bool = False) -> dict:
     rows = []
     for t, a in zip(turns, audio):
         det.reset()
@@ -40,6 +48,19 @@ def run(det: TurnDetector, rules: Rules, turns, audio, prefixes, use_text: bool)
             text = None
             if use_text:
                 text = prefixes.get(t["text"], "") if pause and i < t["speech_end"] - FRAME and i >= pause[0] else t["text"]
+                if grow:
+                    if not pause:
+                        text = growing(t["text"], i, t["speech_end"])
+                    else:
+                        # Before the pause the prefix grows; during it, it stands; after it, the rest grows on.
+                        pre = prefixes.get(t["text"], "")
+                        rest = t["text"][len(pre):].strip()
+                        if i < pause[0]:
+                            text = growing(pre, i, pause[0])
+                        elif i < pause[1]:
+                            text = pre
+                        else:
+                            text = (pre + " " + growing(rest, i - pause[1], t["speech_end"] - pause[1])).strip()
             prob = det.smart_turn() if pol.wants_check() and not speech else None
             e = pol.frame(speech, FRAME_MS, prob, text)
             ms = (i + FRAME) * 1000 // SR
@@ -73,10 +94,10 @@ def main():
     det = TurnDetector(model_path=MODEL)
     results = []
     for hard_prob in (0.7, 0.85):
-        for use_text in (False, True):
-            rules = Rules(hard_prob=hard_prob)
-            r = run(det, rules, turns, audio, prefixes, use_text)
-            name = f"v2 hard>={hard_prob}" + (" + transcript vote" if use_text else "")
+        for use_text, grow, stale in ((False, False, True), (True, False, False), (True, True, False), (True, True, True)):
+            rules = Rules(hard_prob=hard_prob, stale_ms=1500 if stale else 10**9)
+            r = run(det, rules, turns, audio, prefixes, use_text, grow)
+            name = f"v2 hard>={hard_prob}" + (" + transcript vote" if use_text else "") + (" (growing)" if grow else "") + (" + unchanged-transcript end" if stale and use_text else "")
             results.append({"policy": name, "rules": rules.__dict__, **r})
             h, s = r["hard_end_after_speech_ms"], r["soft_end_after_speech_ms"]
             print(f'{name:36} cut {r["cut_off"]:2} (hes {r["cut_off_in_hesitation"]:2}/16)  hard end p50 {h["p50"]:5.0f} p90 {h["p90"]:5.0f}'

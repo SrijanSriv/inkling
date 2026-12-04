@@ -317,7 +317,7 @@ final class VoiceSession: ObservableObject {
             await asr.reset()
             var policy = TurnPolicy(Rules())
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
-            var text = "", speechRun = 0, overRun = 0
+            var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
             for await samples in input {
                 guard let self else { return }
                 pending += samples
@@ -352,7 +352,13 @@ final class VoiceSession: ObservableObject {
                         }
                     } else {
                         overRun = 0
-                        if speechRun == 3 { self.personSpoke() }
+                        // While Ellie thinks, voice activity alone is not enough: room voices would withdraw the
+                        // question. The recognizer must have new words, said close to the phone.
+                        runPeak = speech ? max(runPeak, audio.reduce(0) { max($0, abs($1)) }) : 0
+                        if self.phase == .thinking, !text.trimmingCharacters(in: .whitespaces).isEmpty, runPeak >= 0.15 {
+                            Diag.log(String(format: "revising: new words (%d characters) at peak %.3f", text.count, runPeak))
+                            self.personSpoke()
+                        }
                     }
                     if speech { self.lastVoiced = Date() }
                     if self.phase == .listening && speech { self.phase = .hearing }
