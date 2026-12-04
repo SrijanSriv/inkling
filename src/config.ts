@@ -31,6 +31,11 @@ export const config = {
   backgroundReasoning: process.env.INKLING_BACKGROUND_REASONING === "true",
   articleVoice: process.env.INKLING_ARTICLE_VOICE === "true",
   whisperUrl: process.env.INKLING_WHISPER_URL || undefined,
+  // Ellie Live voice turns (live-turns.ts): off until the secret is set; the host must be loopback or Tailscale.
+  liveSecret: process.env.INKLING_LIVE_SECRET || undefined,
+  liveHost: process.env.INKLING_LIVE_HOST ?? "127.0.0.1",
+  livePort: Number(process.env.INKLING_LIVE_PORT ?? 8792),
+  liveTimeoutMs: Number(process.env.INKLING_LIVE_TIMEOUT_MS ?? 120_000),
   whisperSecret: process.env.INKLING_WHISPER_SECRET || undefined,
   micSource: process.env.INKLING_MIC_SOURCE || undefined,
   micWarmInput: process.env.INKLING_MIC_WARM_INPUT === "true",
