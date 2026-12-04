@@ -30,6 +30,7 @@ LANGUAGE = os.environ.get('INKLING_WHISPER_LANGUAGE', 'auto')
 MIC_UPSTREAM = os.environ.get('INKLING_WHISPER_MIC_UPSTREAM', '').rstrip('/')
 MIC_LANGUAGE = os.environ.get('INKLING_WHISPER_MIC_LANGUAGE', 'hi')
 UNIT = os.environ.get('INKLING_WHISPER_UNIT', 'whisper-server.service')
+USER_UNIT = os.environ.get('INKLING_WHISPER_UNIT_SCOPE', 'system') == 'user'
 loaded_pid = None
 unavailable_until = 0
 
@@ -65,7 +66,7 @@ def whisper(route, fields, sound=None, upstream=None):
 def ensure_model():
     global loaded_pid
     # Reload after an upstream restart, not for every recording. This also works before its system-unit override.
-    result = subprocess.run(['systemctl', 'show', UNIT, '-p', 'MainPID', '--value'], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['systemctl', *(['--user'] if USER_UNIT else []), 'show', UNIT, '-p', 'MainPID', '--value'], capture_output=True, text=True, timeout=5)
     pid = result.stdout.strip()
     if not pid or pid == '0':
         raise Rejected(503)

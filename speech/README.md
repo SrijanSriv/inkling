@@ -1,5 +1,14 @@
 # Local voice notes
 
+## Run the recognizer as a user service
+
+If the system recognizer is disabled, install `whisper-server.service.example` as
+`~/.config/systemd/user/whisper-server.service`. Set `WHISPER_SERVER` and `WHISPER_MODEL` in
+`~/.config/inkling-whisper.env` to the executable and multilingual model paths. Keep this file mode 600.
+Set `INKLING_WHISPER_UNIT_SCOPE=user` in the speech gateway's environment, then enable and start the user
+recognizer and restart the gateway. The default scope remains `system` for existing installations.
+Run only one recognizer on port 8081. Both variants stay on loopback and suppress transcript diagnostics.
+
 ### Optional waiting acknowledgement
 
 `INKLING_MIC_SPEECH_FILLER=true` on the Pi enables one quiet cached "Okay, let’s see." one second after a valid physical

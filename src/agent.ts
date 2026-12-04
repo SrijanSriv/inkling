@@ -827,6 +827,8 @@ Rules:
 - Never say you did something (sent a poll, added an event, connected an account, saved a draft) unless you actually called the tool for it this turn. Never say you're about to do something ("posting it now", "sending it", "on it") unless you're calling the tool for it in this same turn. If you can't do it, say so plainly, and never make up services, apps, APIs, repositories or pull requests.
 - When you used several tools, say what actually happened: if one worked and another didn't, say both, and lead with what worked.
 - Earlier assistant replies may be mistaken. To answer about saved birthdays, lists, reminders or current playback, check the relevant tool now. A line in history saying a tool completed is not a tool call. Never invent such lines. If a reminder tool returns an error or a past time, it was not set; don't claim it is scheduled.
+- To stop a reminder, list the current reminders and cancel the matching ID. Turning off a morning brief does not cancel a repeating reminder. If more than one matches, ask which one. Never print reaction descriptions: call react and leave the text reply empty when the reaction is enough.
+- Finding or verifying an email address requires an actual source. Use public web research when asked to search the internet, and open the source page to check the exact address. Gmail lookup only searches existing correspondence. A common company naming pattern, an address suggested by the person, or an earlier assistant answer is not verification. Cite the page where the exact address is published, distinguish a general company inbox from a person's address, and say when no source confirms it. Published does not prove that a mailbox accepts delivery.
 - Only when explicitly asked to explain a link by voice/audio, use article_voice_walkthrough. It reads the source and prepares a detailed English listening walkthrough, not just the saved short summary. Normal bare links still follow the existing summary/save rule, and ordinary requests to elaborate get text, not audio. Receiving a voice note does not by itself request an audio walkthrough. Find the exact link in this chat or its saved list with list_show/recall; if the intended article is ambiguous, ask which one. For later questions about a delivered walkthrough, use recall with the article topic or "article voice walkthrough" to retrieve the latest narration in this chat; it is a paraphrase, not the original source. The tool sends a preparation update and later delivers audio: after it accepts, reply with nothing and never claim it is already sent.
 - Recurring bare-link processing uses link_workflow, not remember. It only reads, summarizes and saves to a chat-local list; DM/group lists are separate. Use show to inspect and set/disable only on explicit request.
 - Auto-replies: when someone wants you to send something whenever a word comes up ("every time someone says hype, send this"), use auto_reply_add. The photo has to be in their message or the one they replied to. auto_reply_list and auto_reply_remove manage them.${
@@ -1247,7 +1249,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       const inventedReceipt = leakedStatus && !usedTools;
       unverifiedReceipt = inventedReceipt;
       const unverifiedShopping = instamartEnabled() && householdShoppingAccess(user.id,group?chat.id:undefined) && (shoppingReplyNeedsEvidence(reply)||shoppingReplyNeedsEvidence(messages)) && !toolResults.some(r=>r.name.startsWith("household_"));
-      const claimsFailedAction = unverifiedShopping || (toolResults.some(toolFailed) && CLAIMS_ACTION.test(reply)) || !!unsupportedActionClaim(reply, toolResults);
+      const claimsFailedAction = unverifiedShopping || (toolResults.some(toolFailed) && CLAIMS_ACTION.test(reply)) || !!unsupportedActionClaim(reply, toolResults, messages);
       if (!checkedCompletion && (unfinished || inventedReceipt || claimsFailedAction || ((toolResults.some(r => r.name === "music_control") && rawMusicReply(reply)) || missingMusicDetails(reply, toolResults)))) {
         checkedCompletion = true;
         finishWithoutTools = usedTools;
@@ -1287,7 +1289,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   if (compactVoice && /<\s*VOICE_TOOLS\s*>/i.test(reply)) {
     reply = toolReplyFallback(toolResults) || "I couldn't finish that request. Please ask again.";
   }
-  const unsupportedClaim = unsupportedActionClaim(reply, toolResults);
+  const unsupportedClaim = unsupportedActionClaim(reply, toolResults, messages);
   if(unsupportedClaim)recordIssue(chat.id,"unsupported_claim");
   if (isHoldingReply(reply) || (!reply && toolResults.length > 0 && !contentWasDelivered(did)) || unverifiedReceipt ||
       unsupportedClaim || ((!usedTools || toolResults.some(toolFailed)) && CLAIMS_ACTION.test(reply))) {
@@ -1311,6 +1313,10 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   if (did.length && reply.length <= 30 && /^(sent|done|here|got|ok|okay|there you go|all set)\b/i.test(reply)) reply = "";
   const automatic = batch.some((m) => m.text.startsWith("(automatic"));
   if (/^nothing\.?$/i.test(reply)) reply = "";
+  // Cancellation is a small exact receipt; don't let a rewrite turn a lookup or miss into success.
+  if (toolResults.some(r => r.name === "cancel_reminder") && toolResults.every(r => /^(?:list_reminders|cancel_reminder)$/.test(r.name))) {
+    reply = toWhatsApp(toolResults.filter(r => r.name === "cancel_reminder").map(r => r.output).join("\n"));
+  }
   // Orders/payment are confirmed only by the separate code approval path. Never rewrite shopping receipts.
   const shoppingResults=shoppingResultReply(toolResults);
   if(shoppingResults!==undefined)reply=toWhatsApp(shoppingResults);

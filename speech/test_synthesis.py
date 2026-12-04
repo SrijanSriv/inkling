@@ -5,10 +5,25 @@ import json
 import threading
 import unittest
 import wave
+from types import SimpleNamespace
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 import server
 from synthesis import Synthesis, SpeechError, validate_wav, speech_chunks
+
+
+class RecognizerLifecycleChecks(unittest.TestCase):
+    def test_user_and_system_recognizers_reload_only_on_restart(self):
+        for user_scope in (False, True):
+            with self.subTest(user_scope=user_scope), patch.object(server, 'USER_UNIT', user_scope), \
+                 patch.object(server, 'loaded_pid', None), \
+                 patch('server.subprocess.run', side_effect=[SimpleNamespace(stdout='123'), SimpleNamespace(stdout='123'), SimpleNamespace(stdout='456')]) as status, \
+                 patch('server.whisper') as load:
+                server.ensure_model()
+                server.ensure_model()
+                server.ensure_model()
+                self.assertEqual(load.call_count, 2)
+                self.assertEqual('--user' in status.call_args.args[0], user_scope)
 
 
 def wav():

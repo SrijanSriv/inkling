@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+import uuid
 
 os.umask(0o077)
 CONFIG = Path(os.environ.get('INKLING_OPS_CONFIG', Path.home() / '.config/inkling-ops/config.json'))
@@ -79,9 +80,38 @@ def restic(c, *args, cwd=None):
     return run([c['restic'], *args], env=env, cwd=cwd, timeout=1800)
 
 
+def maintenance_result(c, job, failed):
+    """One notification per outage, including across restarts. No exception text is stored."""
+    status_file = Path(c['state'])/'maintenance-status'/(job+'.json')
+    previous = read(status_file, {})
+    now = time.time()
+    if failed:
+        incident = previous.get('incident') if previous.get('failed') else uuid.uuid4().hex
+        status = {'failed': True, 'incident': incident, 'since': previous.get('since', now) if previous.get('failed') else now, 'lastAttempt': now,
+                  'notified': previous.get('notified', False) if previous.get('failed') else False}
+        atomic(status_file, status)
+        if status['notified']:
+            return
+        if job == 'nightly':
+            message = 'Nightly backup or laptop transfer failed. I will retry quietly and let you know when it recovers. Existing backups are preserved.'
+        else:
+            message = 'An automatic maintenance check failed. It will retry quietly; check the private maintenance status on the Pi.'
+        # Reusing this key also deduplicates a crash after enqueueing but before returning.
+        notify(c, 'ops-failure-'+job+'-'+incident, message)
+        atomic(status_file, {**status, 'notified': True})
+    elif previous.get('failed'):
+        if job == 'nightly':
+            notify(c, 'ops-recovered-'+job+'-'+previous['incident'], 'Nightly backup and laptop transfer are working again.')
+        atomic(status_file, {'failed': False, 'lastAttempt': now})
+
+
 def entrypoint(fn):
+    job = Path(fn.__code__.co_filename).stem
     try:
-        fn(config())
+        c = config()
+        fn(c)
+        if c.get('role') == 'pi':
+            maintenance_result(c, job, False)
     except MaintenanceBusy:
         print('Another maintenance run is active; deferred to the next timer tick.', flush=True)
     except Exception as e:
@@ -90,8 +120,7 @@ def entrypoint(fn):
         try:
             c = config()
             if c.get('role') == 'pi':
-                notify(c, 'ops-failure-' + time.strftime('%Y-%m-%d-%H'),
-                       'Maintenance needs attention: a backup, transfer or update check failed. The service will retry; check its private maintenance status on the Pi.')
+                maintenance_result(c, job, True)
             elif c.get('role') == 'laptop':
                 laptop_notice(c, 'review-failure-' + time.strftime('%Y-%m-%d'),
                               'Nightly Codex review needs attention. No unchecked changes were deployed. It will retry up to three times for this report; inspect the laptop maintenance status if it remains blocked.')

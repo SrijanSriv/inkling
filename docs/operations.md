@@ -150,6 +150,8 @@ Useful status files in the private state directory: `nightly.json`, `transfer.js
 `software-reports/YYYY-MM-DD.json` (Pi), `last-software-review-input.json` and
 `last-software-review-prompt.txt` (laptop). `systemctl --user list-timers`
 shows schedules; journal entries report sanitized maintenance outcomes, never subprocess output or model text.
+Pi failures also write `maintenance-status/<job>.json`. Each outage sends one notice across retries and
+restarts. A successful nightly run sends one recovery notice. A later outage starts a new incident.
 `python3 ~/.local/lib/inkling-ops/ops/nightly.py --force` forces a recovery point;
 `python3 ~/.local/lib/inkling-ops/ops/deploy.py --retry` retries a previously failed revision after investigation.
 Stop a feature by disabling its timer. Each report has a maximum of three model attempts. An exhausted latest

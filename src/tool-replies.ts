@@ -2,13 +2,14 @@ import { formatMusicReply } from "./music-replies.js";
 // Old assistant messages can contain invented tool receipts as well as real action notes.
 // Neither belongs in a user-facing answer or proves a tool ran in the current turn.
 export function stripToolStatusNotes(text: string): string {
-  return text.replace(/^.*\bdeclaration:[a-z][a-z0-9_]*:[^\n]*$/gim, "").replace(/\((?:[a-z][a-z0-9]*_[a-z0-9_]+\b[^\n)]*|music command\b[^\n)]*)\)/gi, "").trim();
+  return text.replace(/^.*\bdeclaration:[a-z][a-z0-9_]*:[^\n]*$/gim, "")
+    .replace(/\((?:[a-z][a-z0-9]*_[a-z0-9_]+\b[^\n)]*|music command\b[^\n)]*)\)/gi, "")
+    .replace(/^\s*[*_`]*\((reacted|sent|drafted|emailed|recommended|shared|made|started linking|asked to confirm|invited|showed|pressed|got to|asked them|set an auto-reply|added|updated|asked)\b[^\n]*\)[*_`]*\s*$/gim, "")
+    .trim();
 }
 
 export function cleanToolReply(text: string): string {
-  return stripToolStatusNotes(text)
-    .replace(/^\s*\((reacted|sent|drafted|emailed|recommended|shared|made|started linking|asked to confirm|invited|showed|pressed|got to|asked them|set an auto-reply|added|updated|asked)\b.*\)\s*$/gim, "")
-    .trim();
+  return stripToolStatusNotes(text);
 }
 
 /** A final reply that promises a lookup but contains none of its answer. */
@@ -25,7 +26,7 @@ export function contentWasDelivered(notes: string[]): boolean {
 }
 
 export function toolFailed(result: ToolResult): boolean {
-  if (/^(?:Error:|Couldn't\b|Could not\b|Music control failed:|That time has already passed\.|Not available here\.|Only .* can\b|Only in\b)/i.test(result.output)) return true;
+  if (/^(?:Error:|Couldn't\b|Could not\b|Music control failed:|That time has already passed\.|No reminder with id\b|Not available here\.|Only .* can\b|Only in\b)/i.test(result.output)) return true;
   try {
     const value = JSON.parse(result.output);
     return !!value && typeof value === "object" && (!!value.error || value.ok === false);
@@ -35,8 +36,29 @@ export function toolFailed(result: ToolResult): boolean {
 }
 
 /** An unrelated successful tool (e.g. a poll or a note) cannot back a reminder or playback claim. */
-export function unsupportedActionClaim(text: string, results: ToolResult[]): string | undefined {
+export function unsupportedActionClaim(text: string, results: ToolResult[], request = ""): string | undefined {
   const succeeded = results.filter((result) => !toolFailed(result));
+  const reminderCancelled = /\b(?:reminder|brief)\b/i.test(`${text} ${request}`) && /\b(?:cancelled|canceled|disabled|removed|turned (?:it |the reminder |the brief )?off|stopped|(?:kar\s+diya\s+band)|band\s+(?:kar\s+)?(?:diya|hai))\b/i.test(text)
+    && !/\b(?:couldn't|cannot|can't|not|wasn't|was not)\b/i.test(text);
+  if (reminderCancelled && !succeeded.some(r => r.name === "cancel_reminder" && /^Cancelled:/i.test(r.output)
+    || r.name === "set_morning_brief" && r.output === "Morning brief turned off.")) {
+    return "I couldn't confirm that the reminder was turned off.";
+  }
+  if (/\breacted\b/i.test(text) && !succeeded.some(r => r.name === "react") && !/\b(?:not|couldn't|cannot|can't)\b/i.test(text)) {
+    return "I couldn't confirm that the reaction was sent.";
+  }
+  const addresses = text.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+  const verificationRequest = /\b(?:verify|confirm|make sure|correct|right)\b/i.test(request) && /@|\b(?:email|mail|address)\b/i.test(request);
+  if (addresses.length && (/\b(?:verified|confirmed|correct|right|definitely|sure)\b/i.test(text) || verificationRequest)
+    && !/\b(?:not|couldn't|cannot|can't|unverified|unconfirmed|isn't|is not)\b/i.test(text)) {
+    const sources = succeeded.filter(r => /^(?:open_link|gmail_find_email|gmail_read|gmail_search)$/.test(r.name)
+      && !/^No email address found\b/i.test(r.output))
+      .map(r => r.name === "open_link" ? r.output.split("\n\n").slice(1).join("\n\n") : r.output).join("\n").toLowerCase();
+    const published = new Set(sources.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []);
+    if (addresses.some(address => !published.has(address.toLowerCase()))) {
+      return "I couldn't verify that email address from a source. A naming pattern alone isn't confirmation.";
+    }
+  }
   const emailClaim = /\b(?:sent|emailed)\b/i.test(text) && !/\b(?:not|never|nothing|wasn't|was not|couldn't)\s+(?:\w+\s+){0,2}(?:sent|emailed)\b/i.test(text);
   if (emailClaim && results.some(r => r.name === "send_email" || r.name === "confirm_send" && /\b(?:email|emailed|mail)\b/i.test(r.output)) &&
       !succeeded.some(r => /^(?:send_email|confirm_send)$/.test(r.name) && /^(?:Sent email\b|Email sent\b|Emailed\b|Sent\.)/i.test(r.output))) {
