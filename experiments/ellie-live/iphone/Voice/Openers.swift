@@ -2,8 +2,8 @@ import Foundation
 
 /// The first words of a reply, said the moment the person stops, while Ellie's answer is still being written. The
 /// backend is told what was said and writes only what comes next (docs/ellie-live/openers.md). People do this too:
-/// a stock phrase while the thought forms. An opener is a start ("Hmm,") plus a frame that fits the kind of turn, so
-/// there are a few hundred of them and a frame does not come back for a while.
+/// a stock phrase while the thought forms. Each kind of turn has its own dozen or so, and one does not come back for
+/// eight turns.
 enum Openers {
     enum Kind: String, CaseIterable { case fact, yesNo, opinion, sharing }
 
@@ -24,27 +24,25 @@ enum Openers {
         return .sharing
     }
 
-    // Starts and frames are spoken-English openers: srijan's own ("honestly, I think", "I think what I'd do is",
-    // "so yeah"), common discourse markers, and ones a person says while recalling. The plain ones ("so basically")
-    // are few, so that the obvious ones come up rarely. A start never repeats a word its frame begins with.
-    static let starts: [Kind: [String]] = [
-        .fact: ["Okay,", "Ooh,", "Hmm,", "Right,", "Ah,", "Oh,", "So,"],
-        .yesNo: ["Hmm,", "Ooh,", "Okay,", "Oh,", "Well,", "Mm,"],
-        .opinion: ["Hmm,", "Ooh,", "Okay,", "Oh,", "Well,", "So,"],
-        .sharing: ["Oh,", "Ah,", "Hmm,", "Huh,", "Okay,", "Mm,"],
-    ]
+    // Spoken-English openers: srijan's own ("honestly, I think", "I think what I'd do is", "so yeah"), common
+    // discourse markers, and what a person says while recalling or deciding. No separate "hmm," or "okay," before
+    // them: srijan heard that as an opener before the opener. The plain ones ("so basically") are few, so the obvious
+    // ones come up rarely.
     static let frames: [Kind: [String]] = [
-        .fact: ["if I remember right,", "funnily enough,", "the way I understand it,", "so last I checked,",
-                "I actually read about this,", "from what I've read,", "so the thing is,", "I think it's roughly that",
-                "the quick version is", "this one's kind of neat,", "as far as I know,", "so basically,"],
-        .yesNo: ["I want to say", "I'm fairly sure", "my gut says", "honestly, I'd say", "last I heard,",
-                 "if I had to bet, I'd say", "I believe", "I'd lean towards saying", "off the top of my head,"],
-        .opinion: ["honestly, what I think is", "if it were me,", "my gut says", "I'd lean towards", "the way I see it,",
-                   "I keep coming back to the idea that", "if you're asking me,", "I think what I'd do is",
-                   "honestly, I'd probably say", "my two cents,", "I'd go with"],
-        .sharing: ["so I'm guessing", "I hear you, and", "honestly, I think", "so yeah,", "I feel like",
-                   "that's kind of", "okay, so what I'm hearing is", "I was just thinking", "you know, I think",
-                   "fair enough, and"],
+        .fact: ["If I remember right,", "Funnily enough,", "The way I understand it,", "So last I checked,",
+                "I actually read about this once,", "From what I've read,", "So the thing is,", "I think it's roughly that",
+                "The quick version is", "This one's kind of neat,", "As far as I know,", "So basically,",
+                "Off the top of my head,", "If I've got this right,", "Okay so the short answer is"],
+        .yesNo: ["I want to say", "I'm fairly sure", "My gut says", "Honestly, I'd say", "Last I heard,",
+                 "If I had to bet, I'd say", "I believe", "I'd lean towards saying", "Off the top of my head,",
+                 "As far as I can tell,", "I'm pretty sure", "From what I remember,"],
+        .opinion: ["Honestly, what I think is", "If it were me,", "My gut says", "I'd lean towards", "The way I see it,",
+                   "I keep coming back to the idea that", "If you're asking me,", "I think what I'd do is",
+                   "Honestly, I'd probably say", "My two cents,", "I'd go with", "Personally, I think",
+                   "Okay, so if I were you,", "Thinking about it,"],
+        .sharing: ["So I'm guessing", "I hear you, and", "Honestly, I think", "So yeah,", "I feel like",
+                   "That's kind of", "Okay, so what I'm hearing is", "I was just thinking", "You know, I think",
+                   "Fair enough, and", "Oh, so", "Ah, okay, so", "Hmm, so I guess", "Right, so"],
     ]
 
     /// Frames used in the last few turns, so none comes back soon.
@@ -53,11 +51,9 @@ enum Openers {
     @MainActor static func pick(_ kind: Kind) -> String {
         let fresh = frames[kind]!.filter { !recent.contains($0) }
         let frame = (fresh.isEmpty ? frames[kind]! : fresh).randomElement()!
-        let first = frame.split(separator: " ").first.map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) } ?? ""
-        let start = starts[kind]!.filter { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) != first }.randomElement()!
         recent.append(frame)
-        if recent.count > 6 { recent.removeFirst() }
-        return "\(start) \(frame)"
+        if recent.count > 8 { recent.removeFirst() }
+        return frame
     }
 
     /// The words a carrier adds after the opener, so Kokoro says the opener mid-sentence (rising, unfinished) rather

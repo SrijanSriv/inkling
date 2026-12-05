@@ -58,13 +58,17 @@ final class VoiceModels: ObservableObject {
         openersMaking = true
         Task {
             defer { openersMaking = false }
+            let began = Date()
             for kind in missing {
                 let text = Openers.pick(kind)
                 // Said inside a longer sentence, then cut out, so it sounds unfinished rather than final.
-                guard let r = try? await tts.synthesizeDetailed(text: text + Openers.carrier, voice: Self.voice) else { continue }
-                openers[kind] = (text, Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations,
-                                                   words: text.split(separator: " ").count, space: 16))
+                do {
+                    let r = try await tts.synthesizeDetailed(text: text + Openers.carrier, voice: Self.voice)
+                    openers[kind] = (text, Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations,
+                                                       words: text.split(separator: " ").count, space: 16))
+                } catch { Diag.log("opener for \(kind.rawValue) failed: \(error)") }
             }
+            Diag.log("openers ready: \(openers.count) of \(Openers.Kind.allCases.count), \(Int(Date().timeIntervalSince(began) * 1000)) ms")
         }
     }
     static let voice = "af_heart"
@@ -677,11 +681,21 @@ final class VoiceSession: ObservableObject {
         // The moment the turn ends (Kokoro voice only): the first words of the answer when the kind of turn has an
         // opener ready, else a short "yeah" to a statement or "hmm" to a question.
         let kind = lfm == nil ? Openers.kind(of: words) : nil
-        let opener = kind.flatMap { VoiceModels.shared.takeOpener($0) }
+        var opener = kind.flatMap { VoiceModels.shared.takeOpener($0) }
+        // None ready (still being made, or making failed): pick one now and let the voice say it. That takes a few
+        // hundred milliseconds, and the answer queues behind it.
+        let spokenNow = opener == nil ? kind.map { Openers.pick($0) } : nil
+        if let t = spokenNow { opener = (t, []) }
         let backchannel = lfm == nil && opener == nil ? Backchannel.pick(for: words, using: &rng) : nil
         var openerCaption: UUID?
-        openerSaid = opener?.text
-        if let opener {
+        openerSaid = spokenNow == nil ? opener?.text : nil
+        if let t = spokenNow {
+            Diag.log("opener (\(kind!.rawValue), made now) for the turn ending \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms ago")
+            let c = Caption(fromEllie: true, text: t)
+            openerCaption = c.id
+            captions.append(c)
+            speakStreamed(t)
+        } else if let opener {
             Diag.log("opener (\(kind!.rawValue), \(opener.text.split(separator: " ").count) words) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             let c = Caption(fromEllie: true, text: opener.text)
             openerCaption = c.id
