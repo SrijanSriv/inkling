@@ -11,14 +11,26 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `8bcfc57`, installed 2026-12-05 at srijan's request (before it, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `6311bfc`, installed 2026-12-05 at srijan's request (before it, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
-sentences, drafts and saved turns (#23). Fixes waiting for the next install go in the list below.
+sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), and a slow draft racing the turn's own request (#26). Fixes waiting for the next install go in the list below.
 
-### In the installed build (8bcfc57)
+### In the installed build (6311bfc)
+
+- After the 16:13 call ("too hurried, too quick"): openers said phrase by phrase at Kokoro speed 0.7, so each comma
+  gets about 0.4 s of pause (before: "Oh, okay, hmm, I hear you, and" in 1.3 s of sound with one short gap); fillers
+  and backchannels at 0.5 (a "hmm" was 0.26 s of sound), cached in `fillers-slow-af_heart`. After an opener with no
+  answer yet: "let me see", "um, so", "hmm, how do I put it" or "okay, so", then "hmm"/"umm" 1.5 s after each ends,
+  three in all. Before and after: `results/pacing-before-after-2026-12-05.m4a` (local, not committed).
+- Words that end a turn while Ellie thinks or speaks, without having counted as the person talking, are ignored as
+  her own echo (her "Right." came back as "eight" and got a second reply).
+- After an audio interruption the mic restarts when it ends, and failed restarts retry each second for 30 s before
+  the conversation fails.
+- Saved replies also hear "lee", "eli", "elle" and "ely" as her name ("hi lee how are you" missed).
+- Openers now take about 0.55 s each to make; one made at the moment a turn ends starts that much later.
 
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
