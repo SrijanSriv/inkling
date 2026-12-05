@@ -11,14 +11,28 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `08024da`, installed 2026-12-06 at srijan's request (before it, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `544a82c`, installed 2026-12-06 at srijan's request (before it, `08024da`, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), a slow draft racing the turn's own request (#26), and no model fillers in voice app replies (#27). Fixes waiting for the next install go in the list below.
 
-### In the installed build (08024da)
+### In the installed build (544a82c)
+
+- Answers start with a hum, hums 2 and 3 in turn, picked by srijan by ear from
+  `results/starter-choices-2026-12-06.m4a` (local) after "the okay was still weird" (20:41 call) and the stretched
+  hums sounded like "huh, mama, mama". Each is Ellie's Kokoro voice rebuilt as a source-filter hum: one fixed
+  closed-mouth filter from the most nasal frames, a glottal pulse on a 205 -> 210 -> 170 Hz line, 0.85 s. They are
+  bundled as `Voice/hum-2.f32` and `Voice/hum-3.f32` (rebuild with `make_hums.py`). Shape change per 10 ms: 0.06 against
+  0.22 to 0.27 for the rejected hums.
+- Turns ending on "you", "that", "of", "is", "was", "are" or "me" end after 600 ms when Smart Turn is at 0.9 or more,
+  instead of the 1.6 s ceiling: 7 of 12 ceiling turns checked were finished sentences like "how about you", and a
+  replay put Smart Turn at 0.95 to 0.99 on 5 of them. Drafts may start on those words too.
+- The waiting phrase ("let me think", 3 s with no answer) finishes before the answer: it was cut off in 3 of 4 cases.
+- diag.log: Smart Turn's best score at each hard end, and "voice: first piece made in N ms".
+
+### Earlier, in 08024da
 
 - Openers are gone (srijan, 2026-12-06: "Oh okay sounds very weird. No one says like that", replace it with "a dragged
   out okay"). A turn that gets a real answer (`Openers.kind`) starts with one drawn-out "Okaaay," (speed 0.45, 0.82 s),
