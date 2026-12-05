@@ -35,12 +35,15 @@ final class Settings: ObservableObject {
     @Published var hasSecret: Bool
     /// "ellie": the real Ellie on the Pi (tools, memory, WhatsApp). "direct": a plain Gemini call through the Pi.
     @Published var mode: String { didSet { defaults.set(mode, forKey: "mode") } }
+    /// "parakeet" (default) or "apple": which on-device speech recognizer listens. Read at load time (AsrEngine.chosen).
+    @Published var asr: String { didSet { defaults.set(asr, forKey: "asr") } }
 
     init() {
         url = defaults.string(forKey: "url") ?? ""
         saveConversations = defaults.object(forKey: "save") as? Bool ?? true
         hasSecret = Keychain.read() != nil
         mode = defaults.string(forKey: "mode") ?? "ellie"
+        asr = defaults.string(forKey: "asr") ?? "parakeet"
         importDroppedSecret()
     }
 

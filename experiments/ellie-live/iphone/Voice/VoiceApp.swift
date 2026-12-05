@@ -367,6 +367,21 @@ struct SettingsView: View {
                     Text(settings.mode == "ellie" ? "The real Ellie: her tools and memory. Replies also appear in WhatsApp."
                          : "Gemini straight, through the Pi. Faster, but no tools, no memory and nothing in WhatsApp.")
                 }
+                Section {
+                    Picker("Speech recognition", selection: $settings.asr) {
+                        Text("Parakeet").tag("parakeet")
+                        Text("Apple").tag("apple")
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!AsrEngine.appleSupported && settings.asr != "apple")
+                    .onChange(of: settings.asr) { VoiceModels.shared.warmUp() }
+                } header: {
+                    Text("Speech recognition")
+                } footer: {
+                    Text(!AsrEngine.appleSupported ? "Apple's on-device recognizer needs iOS 26."
+                         : settings.asr == "apple" ? "Apple's recognizer, on this phone only: no audio leaves it. Its English model downloads once."
+                         : "Parakeet, an open model running on this phone.")
+                }
                 Section("Ellie on the Pi") {
                     TextField("Address", text: $settings.url).keyboardType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never)
                     SecureField(settings.hasSecret ? "Secret saved (paste to replace)" : "Secret", text: $secret)

@@ -35,13 +35,14 @@ struct Caption: Identifiable, Equatable {
 @MainActor
 final class VoiceModels: ObservableObject {
     static let shared = VoiceModels()
-    var asr: StreamingEouAsrManager?
+    var asr: Transcriber?
+    private(set) var asrEngine: AsrEngine?
     var tts: KokoroAneManager?
     var smartTurn: SmartTurn?
     var fillers: [String: [Float]] = [:]
     static let voice = "af_heart"
     enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
-    struct Step: Identifiable { let id: String; let title: String; var state: StepState }
+    struct Step: Identifiable { let id: String; var title: String; var state: StepState }
     /// The setup checklist the screens show until everything is ready.
     @Published var steps: [Step] = [
         Step(id: "turn", title: "Turn detection", state: .waiting),
@@ -72,6 +73,13 @@ final class VoiceModels: ObservableObject {
     /// One load shared by everyone: the home screen starts it early, and voice mode waits for the same one.
     func load(progress: @escaping (String) -> Void) async throws {
         report = progress
+        // Switched speech recognition in settings: load the other engine (the rest stays loaded).
+        if let e = asrEngine, e != AsrEngine.chosen {
+            asr = nil
+            asrEngine = nil
+            loading = nil
+            mark("asr", .waiting)
+        }
         if loading == nil { loading = Task { try await loadOnce() } }
         do { try await loading!.value } catch { loading = nil; throw error }
     }
@@ -82,20 +90,34 @@ final class VoiceModels: ObservableObject {
     /// reply waits for it (`voice()`), so the person can start talking sooner.
     private func loadOnce() async throws {
         if asr != nil { return }
+        let engine = AsrEngine.chosen == .apple && AsrEngine.appleSupported ? AsrEngine.apple : .parakeet
+        if let i = steps.firstIndex(where: { $0.id == "asr" }) { steps[i].title = "Speech recognition (\(engine.title))" }
         let note = Self.firstTime ? "\n\nFirst time only: downloading speech models. This can take a few minutes." : ""
         let progress: (String) -> Void = { [weak self] m in Task { @MainActor in self?.report(m + note) } }
         let clock = ContinuousClock.now
         if voiceLoad == nil { voiceLoad = Task { try await self.loadVoice() } }
         progress("Getting ready")
-        mark("turn", .working(since: Date()))
-        do { smartTurn = try SmartTurn() } catch { mark("turn", .failed(error.localizedDescription)); throw error }
-        mark("turn", .done)
-        let a = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 1280)
+        if smartTurn == nil {
+            mark("turn", .working(since: Date()))
+            do { smartTurn = try SmartTurn() } catch { mark("turn", .failed(error.localizedDescription)); throw error }
+            mark("turn", .done)
+        }
         progress("Loading speech recognition")
         mark("asr", .working(since: Date()))
-        do { try await a.loadModels() } catch { mark("asr", .failed(error.localizedDescription)); throw error }
+        do {
+            if engine == .apple, #available(iOS 26, *) {
+                let a = AppleTranscriber()
+                try await a.prepare()  // the first time, the system downloads Apple's English model
+                asr = a
+            } else {
+                let a = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 1280)
+                try await a.loadModels()
+                asr = ParakeetTranscriber(a)
+            }
+        } catch { mark("asr", .failed(error.localizedDescription)); throw error }
+        asrEngine = engine
         mark("asr", .done)
-        asr = a
+        Diag.log("speech recognition: \(engine.rawValue)")
         log.info("listening ready after \(clock.duration(to: .now), privacy: .public)")
         UserDefaults.standard.set(true, forKey: "modelsReady")
     }
@@ -320,6 +342,10 @@ final class VoiceSession: ObservableObject {
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
             var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
             var tail: [Float] = [], wasSpeaking = false, tentative: Date?
+            // For comparing engines in real conversations: when speech began, when the first words showed, when the
+            // words last changed.
+            let engine = VoiceModels.shared.asrEngine?.rawValue ?? "?"
+            var speechBegan: Date?, firstWordsLogged = false, lastText = "", textChanged = Date()
             for await samples in input {
                 guard let self else { return }
                 pending += samples
@@ -351,9 +377,9 @@ final class VoiceSession: ObservableObject {
                             ring += audio
                             chunk += audio
                             if chunk.count >= 2560 {
-                                _ = try? await asr.process(audioBuffer: pcm16k(chunk))
+                                await asr.process(chunk)
                                 chunk.removeAll(keepingCapacity: true)
-                                text = await asr.getPartialTranscript()
+                                text = await asr.partial()
                             }
                             if !text.trimmingCharacters(in: .whitespaces).isEmpty {
                                 Diag.log("barge-in confirmed by words after \(Int(Date().timeIntervalSince(since) * 1000)) ms")
@@ -405,10 +431,15 @@ final class VoiceSession: ObservableObject {
                     if ring.count > 2 * SmartTurn.samples { ring.removeFirst(ring.count - SmartTurn.samples) }
                     chunk += audio
                     if chunk.count >= 2560 {
-                        _ = try? await asr.process(audioBuffer: pcm16k(chunk))
+                        await asr.process(chunk)
                         chunk.removeAll(keepingCapacity: true)
-                        text = await asr.getPartialTranscript()
+                        text = await asr.partial()
                         if !text.isEmpty { self.partial = text }
+                        if text != lastText { lastText = text; textChanged = Date() }
+                        if !firstWordsLogged, !text.trimmingCharacters(in: .whitespaces).isEmpty, let b = speechBegan {
+                            firstWordsLogged = true
+                            Diag.log("asr \(engine): first words \(Int(Date().timeIntervalSince(b) * 1000)) ms after speech began")
+                        }
                     }
                     // While Ellie thinks, voice activity alone is not enough: room voices would withdraw the
                     // question. The recognizer must have new words, said close to the phone, and louder than a
@@ -419,19 +450,24 @@ final class VoiceSession: ObservableObject {
                         Diag.log(String(format: "revising: new words (%d characters) at peak %.3f, floor %.3f", text.count, runPeak, reviseFloor))
                         self.personSpoke()
                     }
-                    if speech { self.lastVoiced = Date() }
+                    if speech { self.lastVoiced = Date(); if speechBegan == nil { speechBegan = Date() } }
                     if self.phase == .listening && speechRun >= 6 { self.phase = .hearing }  // ~200 ms: a click is not a voice
                     let prob = policy.wantsCheck && !speech ? try? st.probability(ring[...]) : nil
                     let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
                     if let e = policy.frame(speech: speech, ms: 32, prob: prob, transcript: text), e.phase == .hardEnd {
                         // Feed the last partial chunk before deciding the turn was empty.
                         if !chunk.isEmpty {
-                            _ = try? await asr.process(audioBuffer: pcm16k(chunk))
+                            await asr.process(chunk)
                             chunk.removeAll(keepingCapacity: true)
-                            text = await asr.getPartialTranscript()
+                            text = await asr.partial()
                         }
                         let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
                         let silence = Int(Date().timeIntervalSince(self.lastVoiced) * 1000)
+                        if text != lastText { textChanged = Date() }
+                        Diag.log("asr \(engine): words last changed \(Int(textChanged.timeIntervalSince(self.lastVoiced) * 1000)) ms after end of speech")
+                        speechBegan = nil
+                        firstWordsLogged = false
+                        lastText = ""
                         Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters")
                         if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.endOfTurn(words) }
                         else if self.phase == .hearing { self.phase = .listening }

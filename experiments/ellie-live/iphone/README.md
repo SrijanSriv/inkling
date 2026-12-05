@@ -18,4 +18,7 @@ Fixes waiting for the next install go in the list below, so they ship together w
 
 ### Waiting for the next install
 
-- (none yet)
+- Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
+  one analyzer session per turn; its model downloads once and shows as a setup step). diag.log gains, per turn and
+  engine, "first words N ms after speech began" and "words last changed N ms after end of speech". Built, not run
+  on the phone.
