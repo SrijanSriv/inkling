@@ -33,7 +33,7 @@ too, so the cause is memory, and hearing adds little.
 | Spoken questions answered correctly | 88 of 90 | 89 of 90 |
 | Memory scenarios with name and corrected colour, facts spoken | 9 of 50 | 8 of 50 |
 | Memory scenarios with name and corrected colour, facts typed | 13 of 50 | 13 of 50 |
-| Injected results relayed correctly | 98 of 100 | 97 of 100 |
+| Injected results relayed correctly, scored on the text | 98 of 100 | 97 of 100 |
 | Waiting replies that invented a result | 0 of 100 | 1 of 100 |
 | First audio p50 / p90 / p95 (590 turns) | 0.30 / 0.41 / 0.46 s | 0.43 / 0.53 / 0.57 s |
 | Turns with at least one stall (590 turns) | 2 | 378 |
@@ -41,6 +41,8 @@ too, so the cause is memory, and hearing adds little.
 | Failed or cut-off turns | 0 | 0 |
 
 Every fifth spoken-question reply was transcribed with whisper. The audio carried the correct answer in 17 of 18 replies for each of q4 and q8.
+
+Correction, 2026-12-05: the relay score above checks lfm's text, and the spoken audio is worse. Whisper heard 40 of the q4 and q8 relays. In 34 of 40 the audio carried every number without repeating itself. The other 6 repeated a phrase ("The current temperature in Lima is... The current temperature in Lima is..."), misheard a name ("Lisden", "Platform Mine"), or broke into noise. The text and the audio of one lfm reply can differ.
 
 ## What the numbers say
 
