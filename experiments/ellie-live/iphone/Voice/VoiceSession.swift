@@ -48,13 +48,17 @@ final class VoiceModels: ObservableObject {
     private var openersMaking = false
 
     func takeOpener(_ kind: Openers.Kind) -> (text: String, samples: [Float])? { openers.removeValue(forKey: kind) }
+    /// One saved reply ready per fixed kind (SavedReplies.swift), so small talk is answered the moment a turn ends.
+    private(set) var saved: [SavedReplies.Kind: (text: String, samples: [Float])] = [:]
+    func takeSaved(_ kind: SavedReplies.Kind) -> (text: String, samples: [Float])? { saved.removeValue(forKey: kind) }
 
     /// Makes the missing openers. Called while Ellie listens, never while she answers: Kokoro does one thing at a time,
     /// and a reply's first sentence must not wait behind an opener for a later turn.
     func makeOpeners() {
         guard !openersMaking, let tts else { return }
         let missing = Openers.Kind.allCases.filter { openers[$0] == nil }
-        guard !missing.isEmpty else { return }
+        let missingSaved = SavedReplies.fixed.filter { saved[$0] == nil }
+        guard !missing.isEmpty || !missingSaved.isEmpty else { return }
         openersMaking = true
         Task {
             defer { openersMaking = false }
@@ -69,6 +73,12 @@ final class VoiceModels: ObservableObject {
                 } catch { Diag.log("opener for \(kind.rawValue) failed: \(error)") }
             }
             Diag.log("openers ready: \(openers.count) of \(Openers.Kind.allCases.count), \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+            for kind in missingSaved {
+                let text = SavedReplies.pick(kind)
+                do { saved[kind] = (text, try await tts.synthesizeDetailed(text: text, voice: Self.voice).samples) }
+                catch { Diag.log("saved reply for \(kind.rawValue) failed: \(error)") }
+            }
+            if !missingSaved.isEmpty { Diag.log("saved replies ready: \(saved.count) of \(SavedReplies.fixed.count)") }
         }
     }
     static let voice = "af_heart"
@@ -251,8 +261,25 @@ final class VoiceSession: ObservableObject {
     private var sentencesIn: AsyncStream<String>.Continuation?  // the reply being spoken, sentence by sentence
     private var heardBeforeCut: String?  // what the person heard of the last reply before cutting in, sent once
     private var awaitingFirstAudio: Date?     // end of the person's speech, until the reply's first audio plays
+    private var awaitingAnswer: Date?        // end of the person's speech, until the answer's own first audio (not the opener)
+    private var answerOpener: String?       // the opener of the turn being answered, which is not the answer's first audio
+    private var draftNote = ""                // what happened to this turn's draft, for the logs
     private var started = Date()
     private var turnCount = 0
+    private var endReason = ""                // how the turn being answered ended (smart turn, silence ceiling), for the logs
+
+    /// A draft of Ellie's answer started while the person may still be finishing (docs/ellie-live/speculation-audit.md).
+    /// One per turn, on every other turn so the logs compare with and without, within 12 requests a minute shared
+    /// with real turns, and none for 5 minutes after a rate limit.
+    private struct Draft { let id: String; let words: String; let opener: String?; let heard: String?; let task: Task<Void, Never> }
+    private var draft: Draft?
+    private var draftTried = false
+    private var draftsOffUntil = Date.distantPast
+    private static var requestTimes: [Date] = []
+    private static func requestsLastMinute() -> Int {
+        requestTimes.removeAll { $0 < Date().addingTimeInterval(-60) }
+        return requestTimes.count
+    }
 
     init(settings: Settings) { self.settings = settings }
 
@@ -311,6 +338,7 @@ final class VoiceSession: ObservableObject {
 
     func end() {
         request?.cancel()
+        dropDraft("conversation ended")
         speech?.cancel()
         player.stop()
         watchdog?.cancel()
@@ -414,7 +442,8 @@ final class VoiceSession: ObservableObject {
             // stall while the person talks on, so its words count as stale later, and a barge-in waits longer for
             // words. The values are set from those conversations, not measured.
             let apple = VoiceModels.shared.asrEngine == .apple
-            let rules = Rules(staleMs: apple ? 5000 : 3000)
+            // A soft end at Smart Turn 0.3 or more starts a draft of the answer (startDraft); 0.5 only marked the phase.
+            let rules = Rules(softProb: 0.3, staleMs: apple ? 5000 : 3000)
             let bargeInWait: TimeInterval = apple ? 4 : 1.5
             var policy = TurnPolicy(rules)
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
@@ -545,7 +574,12 @@ final class VoiceSession: ObservableObject {
                     if self.phase == .listening && speechRun >= 6 { self.phase = .hearing }  // ~200 ms: a click is not a voice
                     let prob = policy.wantsCheck && !speech ? try? st.probability(ring[...]) : nil
                     let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
-                    if let e = policy.frame(speech: speech, ms: 32, prob: prob, transcript: text), e.phase == .hardEnd {
+                    let event = policy.frame(speech: speech, ms: 32, prob: prob, transcript: text)
+                    if let e = event, e.phase == .softEnd, !hanging(text), !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                        self.startDraft(words, why: "\(e.reason), \(e.silenceMs) ms of silence")
+                    }
+                    if let e = event, e.phase == .listening, e.reason.hasPrefix("resumed, soft") { self.dropDraft("they kept talking") }
+                    if let e = event, e.phase == .hardEnd {
                         // Feed the last partial chunk before deciding the turn was empty.
                         if !chunk.isEmpty {
                             await asr.process(chunk)
@@ -567,8 +601,9 @@ final class VoiceSession: ObservableObject {
                         firstWordsLogged = false
                         lastText = ""
                         Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters")
-                        if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.endOfTurn(words) }
-                        else if self.phase == .hearing { self.phase = .listening }
+                        self.endReason = e.reason.hasPrefix("smart turn") ? "smart turn" : e.reason
+                        if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.awaitingAnswer = self.lastVoiced; self.endOfTurn(words) }
+                        else { self.dropDraft("no words"); self.draftTried = false; if self.phase == .hearing { self.phase = .listening } }
                         policy = TurnPolicy(rules)
                         await asr.reset()
                         text = ""
@@ -661,6 +696,7 @@ final class VoiceSession: ObservableObject {
     // MARK: Ellie
 
     private func endOfTurn(_ words: String) {
+        let revising = !pendingText.isEmpty
         haptic(.soft)
         partial = ""
         if !pendingText.isEmpty, let i = captions.lastIndex(where: { !$0.fromEllie }) { captions[i].text = words }
@@ -678,7 +714,13 @@ final class VoiceSession: ObservableObject {
         let lfm = settings.voice == "lfm" ? VoiceModels.shared.lfm : nil
         let heard = heardBeforeCut
         heardBeforeCut = nil
-        // The moment the turn ends (Kokoro voice only): the first words of the answer when the kind of turn has an
+        draftTried = false
+        // Small talk, the whole turn of it: a saved reply at once, and the Pi only records the turn.
+        if lfm == nil, !revising, let kind = SavedReplies.kind(of: words) {
+            dropDraft("saved reply")
+            savedReply(kind, words: words, heardBefore: heard, requestId: requestId)
+            return
+        }        // The moment the turn ends (Kokoro voice only): the first words of the answer when the kind of turn has an
         // opener ready, else a short "yeah" to a statement or "hmm" to a question.
         let kind = lfm == nil ? Openers.kind(of: words) : nil
         var opener = kind.flatMap { VoiceModels.shared.takeOpener($0) }
@@ -705,6 +747,25 @@ final class VoiceSession: ObservableObject {
             Diag.log("backchannel \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             play(s)
         }
+        answerOpener = opener?.text
+        // A draft started while they finished goes with the turn when it was made from the same words, opener and
+        // interruption note; the Pi checks its own context too. Case and punctuation from the recognizer don't count.
+        var askText = words, draftId: String?
+        draftNote = (turnCount % 2 == 1) ? "draft on, none fired" : "draft off"
+        if let d = draft {
+            draft = nil
+            if Self.plain(d.words) == Self.plain(words), d.opener == opener?.text, d.heard == heard {
+                draftId = d.id
+                askText = d.words
+                draftNote = "draft sent"
+            } else {
+                d.task.cancel()
+                draftNote = Self.plain(d.words) != Self.plain(words) ? "draft unused, words changed" : "draft unused, opener or note changed"
+            }
+            Diag.log("\(d.id): \(draftNote)")
+        }
+        Self.requestTimes.append(Date())
+        let ellieSentences = settings.mode == "ellie"
         request = Task { [weak self] in
             // A thinking sound only if the answer is slow, and not every time (Kokoro voice only).
             let filler = Task { [weak self] in
@@ -717,8 +778,8 @@ final class VoiceSession: ObservableObject {
             do {
                 Diag.log("asking \(requestId) (\(words.count) characters)")
                 // The reply is spoken as it streams in: each finished sentence goes to the voice at once.
-                var buffer = "", caption: UUID?
-                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history, heard: heard, opener: opener?.text, onStatus: { [weak self] status in
+                var buffer = "", caption: UUID?, streamed: [String] = []
+                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: askText, history: history, heard: heard, opener: opener?.text, draftId: draftId, onStatus: { [weak self] status in
                     // Ellie's tools started: say so, in her words, while they run. It names what started, never a result.
                     guard let self, !Task.isCancelled, self.phase == .thinking || self.phase == .speaking else { return }
                     Diag.log("status \(requestId) after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
@@ -732,8 +793,13 @@ final class VoiceSession: ObservableObject {
                         caption = c.id
                         self.captions.append(c)
                     }
-                    if let i = self.captions.firstIndex(where: { $0.id == caption }), self.phase != .speaking || self.speakingCaption == caption { self.captions[i].text += delta }
+                    if ellieSentences { streamed.append(delta) }
+                    if let i = self.captions.firstIndex(where: { $0.id == caption }), self.phase != .speaking || self.speakingCaption == caption {
+                        self.captions[i].text = ellieSentences ? streamed.joined(separator: " ") : self.captions[i].text + delta
+                    }
                     guard lfm == nil else { return }  // with LFM, the whole answer decides who says it
+                    // Ellie mode sends whole sentences of her first step, checked on the Pi: each is said at once.
+                    if ellieSentences { self.speakStreamed(delta); return }
                     buffer += delta
                     let (done, rest) = Self.completeSentences(buffer)
                     buffer = rest
@@ -754,7 +820,14 @@ final class VoiceSession: ObservableObject {
                     if short { self.relay(reply, lfm: lfm, asked: asked) } else { self.say(reply) }
                     self.updateNotes(user: words, reply: reply, lfm: lfm)
                 } else if caption == nil { self.say(reply) }
-                else {
+                else if ellieSentences {
+                    // The reply is the whole answer: say only what the streamed sentences did not.
+                    let (rest, matched) = Self.remainder(of: reply, after: streamed.joined(separator: " "))
+                    if !matched { Diag.log("reply \(requestId) differs from its \(streamed.count) streamed sentences") }
+                    if !rest.isEmpty { self.speakStreamed(rest) }
+                    self.sentencesIn?.finish()
+                    self.sentencesIn = nil
+                } else {
                     if !buffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.speakStreamed(buffer) }
                     self.sentencesIn?.finish()
                     self.sentencesIn = nil
@@ -762,6 +835,10 @@ final class VoiceSession: ObservableObject {
             } catch {
                 guard let self, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
                 Diag.log("ask failed: \(error)")
+                if let d = (error as? EllieError)?.detail, d.contains("429") || d.localizedCaseInsensitiveContains("rate limit") {
+                    self.draftsOffUntil = Date().addingTimeInterval(300)
+                    Diag.log("drafts paused for 5 minutes after a rate limit")
+                }
                 let message = (error as? EllieError)?.spoken ?? "I couldn't reach Ellie. \(error.localizedDescription)"
                 let detail = (error as? EllieError)?.detail
                 self.recorder?.event("failed", detail.map { "\(message) (\($0))" } ?? message)
@@ -772,6 +849,89 @@ final class VoiceSession: ObservableObject {
                 self.say(message)  // the real failure, in Kokoro's exact words, never LFM's paraphrase
             }
         }
+    }
+
+    /// A saved reply for small talk, said at once (synthesized ahead when one is ready). In Ellie mode the Pi
+    /// records the turn, so her history matches what was said.
+    private func savedReply(_ kind: SavedReplies.Kind, words: String, heardBefore: String?, requestId: String) {
+        let ready = VoiceModels.shared.takeSaved(kind)
+        let reply = ready?.text ?? SavedReplies.pick(kind)
+        Diag.log("saved reply (\(kind.rawValue), \(ready == nil ? "made now" : "ready")) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
+        pendingText = ""
+        answerOpener = nil
+        draftNote = "saved reply"
+        captions.append(Caption(fromEllie: true, text: reply))
+        recorder?.event("ellie", reply, ms: 0)
+        if let ready {
+            stopSpeaking()
+            phase = .speaking
+            heard = []
+            speakingCaption = captions.last?.id
+            speech = Task {}
+            play(ready.samples, text: reply)
+        } else { say(reply) }
+        guard settings.mode == "ellie" else { return }
+        Self.requestTimes.append(Date())
+        let settings = settings
+        Task {
+            do { try await Ellie.record(settings: settings, requestId: requestId, text: words, heard: heardBefore, reply: reply); Diag.log("saved reply \(requestId) recorded") }
+            catch { Diag.log("saved reply \(requestId) not recorded: \(error)") }
+        }
+    }
+
+    /// Starts a draft of the answer at a soft end (Smart Turn at 0.3 or more, no hanging word), while the turn may
+    /// still go on. The draft is only text on the Pi: nothing is said or saved from it.
+    private func startDraft(_ words: String, why: String) {
+        guard !draftTried, draft == nil, phase == .hearing, settings.mode == "ellie", settings.voice != "lfm" else { return }
+        draftTried = true
+        let turn = turnCount + 1
+        guard turn % 2 == 1 else { Diag.log("draft off for turn \(turn) (every other turn)"); return }
+        guard Date() >= draftsOffUntil else { Diag.log("draft off: paused after a rate limit"); return }
+        guard Self.requestsLastMinute() < 12 else { Diag.log("draft off: 12 requests in the last minute"); return }
+        guard SavedReplies.kind(of: words) == nil else { return }
+        // The opener the turn will use must be known now: a draft is only reused for the same opener.
+        let kind = Openers.kind(of: words)
+        let opener = kind.flatMap { VoiceModels.shared.openers[$0]?.text }
+        if kind != nil, opener == nil { Diag.log("draft off: no opener ready"); return }
+        let id = "draft-\(Int(started.timeIntervalSince1970))-\(turn)"
+        let heard = heardBeforeCut, settings = settings, fired = Date()
+        Self.requestTimes.append(fired)
+        let task = Task {
+            do {
+                let ok = try await Ellie.draft(settings: settings, draftId: id, text: words, heard: heard, opener: opener)
+                Diag.log("\(id) \(ok ? "ready" : "declined") after \(Int(Date().timeIntervalSince(fired) * 1000)) ms")
+            } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+                Diag.log("\(id) failed: \(error)")
+            }
+        }
+        draft = Draft(id: id, words: words, opener: opener, heard: heard, task: task)
+        Diag.log("\(id) fired (\(why))")
+    }
+
+    private func dropDraft(_ why: String) {
+        guard let d = draft else { return }
+        d.task.cancel()
+        draft = nil
+        Diag.log("\(d.id) dropped (\(why))")
+    }
+
+    /// Words only, for comparing what the recognizer said at two moments.
+    nonisolated static func plain(_ s: String) -> String {
+        s.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "'") }.joined(separator: " ")
+    }
+
+    /// The part of `reply` after the words already said, and whether all of them were its start.
+    nonisolated static func remainder(of reply: String, after said: String) -> (String, Bool) {
+        let want = plain(said).split(separator: " ")
+        var i = 0, end = reply.startIndex
+        for m in reply.matches(of: /[\p{L}\p{N}']+/) {
+            guard i < want.count, reply[m.range].lowercased() == want[i] else { break }
+            i += 1
+            end = m.range.upperBound
+        }
+        let rest = reply[end...].drop { $0.isWhitespace || $0.isPunctuation }
+        return (String(rest), i == want.count)
     }
 
     // MARK: LFM
@@ -905,6 +1065,11 @@ final class VoiceSession: ObservableObject {
             let lead = Double(start - now) / 24_000
             Diag.log("first reply audio \(Int((Date().timeIntervalSince(since) + lead) * 1000)) ms after the end of speech")
             awaitingFirstAudio = nil
+        }
+        if let since = awaitingAnswer, !text.isEmpty, text != answerOpener {
+            let lead = Double(start - now) / 24_000
+            Diag.log("answer audio \(Int((Date().timeIntervalSince(since) + lead) * 1000)) ms after the end of speech (\(endReason); \(draftNote))")
+            awaitingAnswer = nil
         }
         if phase == .speaking { level = loud }
         if !player.isPlaying { player.play() }

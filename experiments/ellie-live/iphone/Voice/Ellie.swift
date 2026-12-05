@@ -104,27 +104,54 @@ enum Keychain {
 
 enum Ellie {
     /// Gemini's "high demand" 503 usually clears within a moment: one quick retry, unless words already arrived.
-    /// `onDelta` gets the reply as it is written (direct mode streams; Ellie mode answers in one piece).
-    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = [], heard: String? = nil, opener: String? = nil,
+    /// `onDelta` gets the reply as it is written: direct mode streams pieces of text, Ellie mode whole sentences of her first step.
+    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = [], heard: String? = nil, opener: String? = nil, draftId: String? = nil,
                     onStatus: @escaping @MainActor (String) -> Void = { _ in }, onDelta: @escaping @MainActor (String) -> Void = { _ in }) async throws -> String {
         var got = false
         let relay: @MainActor (String) -> Void = { got = true; onDelta($0) }
         let status: @MainActor (String) -> Void = { got = true; onStatus($0) }
-        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history, heard: heard, opener: opener, onStatus: status, onDelta: relay) } catch let e as EllieError {
+        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history, heard: heard, opener: opener, draftId: draftId, onStatus: status, onDelta: relay) } catch let e as EllieError {
             guard !got, let d = e.detail, EllieError.busy(d) else { throw e }
             Diag.log("busy, retrying once")
             try await Task.sleep(for: .milliseconds(400))
-            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history, heard: heard, opener: opener, onStatus: onStatus, onDelta: onDelta)
+            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history, heard: heard, opener: opener, draftId: nil, onStatus: onStatus, onDelta: onDelta)
         }
     }
 
-    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption], heard: String?, opener: String?,
-                                onStatus: @escaping @MainActor (String) -> Void, onDelta: @escaping @MainActor (String) -> Void) async throws -> String {
+    /// A POST to the Pi with the secret, as JSON.
+    private static func post(_ settings: Settings, _ path: String, _ body: [String: Any], timeout: TimeInterval) throws -> URLRequest {
         guard let secret = settings.secret, let base = URL(string: settings.url) else { throw EllieError.notConfigured }
-        var req = URLRequest(url: base.appendingPathComponent("v1/turn"), timeoutInterval: 130)
+        var req = URLRequest(url: base.appendingPathComponent(path), timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("Bearer \(secret)", forHTTPHeaderField: "authorization")
         req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return req
+    }
+
+    /// Starts the first step of Ellie's answer for words the person may not have finished (/v1/draft). Returns once
+    /// the Pi has it (true) or declined (false). Cancelling the task closes the request, and the Pi stops the model
+    /// call unless a turn already took the draft. Nothing is saved or said.
+    static func draft(settings: Settings, draftId: String, text: String, heard: String?, opener: String?) async throws -> Bool {
+        var body: [String: Any] = ["requestId": draftId, "text": text]
+        if let heard { body["heard"] = String(heard.prefix(1000)) }
+        if let opener { body["opener"] = opener }
+        let (data, response) = try await URLSession.shared.data(for: post(settings, "v1/draft", body, timeout: 30))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["drafted"] as? Bool ?? false
+    }
+
+    /// Tells the Pi about a turn the phone answered with a saved reply, so Ellie's history has it. No model call.
+    static func record(settings: Settings, requestId: String, text: String, heard: String?, reply: String) async throws {
+        var body: [String: Any] = ["requestId": requestId, "text": text, "spoken": reply]
+        if let heard { body["heard"] = String(heard.prefix(1000)) }
+        let (_, response) = try await URLSession.shared.data(for: post(settings, "v1/turn", body, timeout: 20))
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status != 200 { throw EllieError.failed("HTTP \(status)") }
+    }
+
+    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption], heard: String?, opener: String?, draftId: String?,
+                                onStatus: @escaping @MainActor (String) -> Void, onDelta: @escaping @MainActor (String) -> Void) async throws -> String {
         var body: [String: Any] = [
             "requestId": requestId, "text": text, "mode": settings.mode, "stream": true,
             // Ellie keeps her own history; a direct call only knows what the phone sends.
@@ -134,7 +161,9 @@ enum Ellie {
         if let heard { body["heard"] = String(heard.prefix(1000)) }
         // The first words of the reply, already said on the phone: Ellie writes only what comes next.
         if let opener { body["opener"] = opener }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        // A draft started while the person was finishing; the Pi uses it only if nothing changed since.
+        if let draftId { body["draftId"] = draftId }
+        let req = try post(settings, "v1/turn", body, timeout: 130)
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
