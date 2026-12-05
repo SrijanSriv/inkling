@@ -11,14 +11,21 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `6311bfc`, installed 2026-12-05 at srijan's request (before it, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `9bb5d32`, installed 2026-12-05 at srijan's request (before it, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), and a slow draft racing the turn's own request (#26). Fixes waiting for the next install go in the list below.
 
-### In the installed build (6311bfc)
+### In the installed build (9bb5d32)
+
+- After the 16:34 call (openers "like you're having an aneurysm"): an opener is said in one piece at Kokoro speed
+  0.75, with 280 ms of silence put in at each comma token (Kokoro gives a comma one frame, about 12 ms). Phrase by
+  phrase (6311bfc), Whisper heard "Oh, okay, hmm" as "oh I'm okay": each short piece lost 50 ms and its shape, and
+  the pitch restarted at every comma. Starts have one thinking sound, never "Ooh" (heard as "Ew"); "Hmm" is said
+  as "Hmmm" and stays "Hmm" in the text the backend repeats. Fillers cached in `fillers-paced-af_heart`. Before and
+  after: `results/openers-whole-2026-12-05.m4a` (local).
 
 - After the 16:13 call ("too hurried, too quick"): openers said phrase by phrase at Kokoro speed 0.7, so each comma
   gets about 0.4 s of pause (before: "Oh, okay, hmm, I hear you, and" in 1.3 s of sound with one short gap); fillers
