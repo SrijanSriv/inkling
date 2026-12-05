@@ -26,7 +26,7 @@ type Line = { who: "person" | "ellie"; text: string };
  * as it is written, so a voice frontend can speak the first sentence before the rest exists. */
 export async function directReply(text: string, history: Line[], signal: AbortSignal, onText?: (delta: string) => void): Promise<string> {
   const params = {
-    model: config.model, store: false, max_output_tokens: 2000,
+    model: config.liveModel ?? config.model, store: false, max_output_tokens: 2000,
     // Spoken replies want the first word fast: Gemini thinks least at "minimal".
     ...(config.provider === "gemini" ? { reasoning: { effort: "minimal" as const } } : backgroundTuned()),
     instructions: `You are ${config.name}, a friendly voice assistant in a spoken conversation, running in a phone app: `

@@ -954,6 +954,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   if (phoneTurn && (!chat.user.owner || !await phoneActive())) throw new Error("Personal call is not authenticated or active");
   const microphoneTurn = batch.some(m => m.source === "microphone" || m.source === "phone");
   const voiceAppTurn = microphoneTurn && batch.some(m => m.voiceApp);
+  const model = voiceAppTurn && config.liveModel ? config.liveModel : config.model;
   const compactVoice = microphoneTurn && config.micCompact;
   const microphoneIncomplete = microphoneTurn && batch.some(m => m.microphone?.warning);
   const { user, group } = chat;
@@ -1155,7 +1156,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       const modelStarted = Date.now();
       const requestTools = finishWithoutTools || voiceDraft ? [] : tools;
       const stream = responses().stream({
-        model: config.model,
+        model,
         instructions: system + (microphoneIncomplete ? VOICE_COVERAGE_RULE : voiceDraft ? VOICE_DRAFT_RULE : "") + (finishWithoutTools ? "\nFinish with the actual results already returned this turn. No tools are available in this final-answer step. Don't promise a later answer or include internal tool notes." : ""),
         input,
         ...(microphoneTurn && !requestTools.length ? {} : { tools: requestTools }),
@@ -1184,8 +1185,8 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
           preparation.text(text);
         });
       }
-      let response = await generation(turn, "reply", config.model, () => stream.finalResponse());
-      if (microphoneTurn) log.info({ step, provider:config.provider, model:config.model, modelMs: Date.now()-modelStarted,
+      let response = await generation(turn, "reply", model, () => stream.finalResponse());
+      if (microphoneTurn) log.info({ step, provider:config.provider, model, modelMs: Date.now()-modelStarted,
         mode: microphoneIncomplete ? "coverage" : finishWithoutTools ? "final" : voiceDraft ? "conversation" : "tools",
         toolDefinitions: finishWithoutTools || voiceDraft ? 0 : tools.length,
         inputTokens: response.usage?.input_tokens, cachedTokens: response.usage?.input_tokens_details?.cached_tokens,

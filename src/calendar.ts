@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type OpenAI from "openai";
 import { config, type User } from "./config.js";
 import { GoogleDisconnected, googleAccounts, googleApi, googleConnectEnabled } from "./google.js";
-import { zonedToUtc } from "./time.js";
+import { wallTime, zonedToUtc } from "./time.js";
 
 // Google Calendar tools. In private chats people see their own events. In a group, inkling only ever
 // shares *when* members are busy (never what the events are), adds plans to members' calendars when asked, and
@@ -188,6 +188,7 @@ export async function callCalendarTool(
   members: User[] | undefined,
   chatId = asker.id,
 ): Promise<string> {
+  for (const k of ["start", "end", "from", "to"]) if (typeof args[k] === "string") args = { ...args, [k]: wallTime(args[k] as string) };
   const connected = (members ?? [asker]).filter((u) => calendars(u).length);
   const missing = (members ?? [asker]).filter((u) => !calendars(u).length).map((u) => u.name);
   const notConnected = missing.length ? `\nNot connected${googleConnectEnabled() ? " (they can send /connect google in a private chat with you)" : " (account linking is disabled)"}: ${missing.join(", ")}.` : "";

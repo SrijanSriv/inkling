@@ -36,6 +36,8 @@ export const config = {
   liveHost: process.env.INKLING_LIVE_HOST ?? "127.0.0.1",
   livePort: Number(process.env.INKLING_LIVE_PORT ?? 8792),
   liveTimeoutMs: Number(process.env.INKLING_LIVE_TIMEOUT_MS ?? 120_000),
+  /** The model for the voice app's turns only (direct and ellie mode); WhatsApp keeps INKLING_MODEL. */
+  liveModel: process.env.INKLING_LIVE_MODEL || undefined,
   whisperSecret: process.env.INKLING_WHISPER_SECRET || undefined,
   micSource: process.env.INKLING_MIC_SOURCE || undefined,
   micWarmInput: process.env.INKLING_MIC_WARM_INPUT === "true",
