@@ -729,7 +729,9 @@ final class VoiceSession: ObservableObject {
             return
         }        // The moment the turn ends (Kokoro voice only): the first words of the answer when the kind of turn has an
         // opener ready, else a short "yeah" to a statement or "hmm" to a question.
-        let kind = lfm == nil ? Openers.kind(of: words) : nil
+        // A revised turn (they spoke again while she thought) already had its opener: a second one in a row, with no
+        // answer between, is what the 15:58 call sounded like.
+        let kind = lfm == nil && !revising ? Openers.kind(of: words) : nil
         var opener = kind.flatMap { VoiceModels.shared.takeOpener($0) }
         // None ready (still being made, or making failed): pick one now and let the voice say it. That takes a few
         // hundred milliseconds, and the answer queues behind it.
@@ -750,6 +752,7 @@ final class VoiceSession: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.play(samples, text: t)
                 self.openerMaking = nil
+                self.bridge(after: Double(samples.count) / 24_000)
             }
         } else if let opener {
             Diag.log("opener (\(kind!.rawValue), \(opener.text.split(separator: " ").count) words) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
@@ -757,6 +760,7 @@ final class VoiceSession: ObservableObject {
             openerCaption = c.id
             captions.append(c)
             play(opener.samples, text: opener.text)
+            bridge(after: Double(opener.samples.count) / 24_000)
         } else if let b = backchannel, let s = VoiceModels.shared.fillers[b] {
             Diag.log("backchannel \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             play(s)
@@ -859,6 +863,24 @@ final class VoiceSession: ObservableObject {
                 self.haptic(.heavy)
                 self.openerSaid = nil  // a failure cuts the opener off rather than finishing its sentence
                 self.say(message)  // the real failure, in Kokoro's exact words, never LFM's paraphrase
+            }
+        }
+    }
+
+    /// After an opener, if the answer has not started by the time it ends, a thinking sound right away and then every
+    /// 2.5 s (twice at most), so the opener does not hang as half a sentence. srijan: an opener that runs into the
+    /// answer is fine; one that stops early is weird.
+    private func bridge(after seconds: Double) {
+        let turn = turnCount
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, seconds - 0.1)))
+            for i in 0..<3 {
+                guard let self, self.turnCount == turn, self.phase == .thinking else { return }
+                if i > 0 {
+                    let f = ["hmm", "umm"].randomElement()!
+                    if let s = VoiceModels.shared.fillers[f] { Diag.log("bridge \(i) after the opener"); self.play(s) }
+                }
+                try? await Task.sleep(for: .seconds(i == 0 ? 0.1 : 2.5))
             }
         }
     }

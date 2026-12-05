@@ -97,6 +97,10 @@ sentences, drafts and saved turns (#23). Fixes waiting for the next install go i
   off (#24). Complaints and corrections get no opener. A draft picks its opener up front, so it no longer needs one
   ready. The "answer audio" log no longer counts the opener.
 
+- After the 15:58 call (no answer for 12 s: Gemini stalled, see #25): openers have at least 6 words (about 2.2 s);
+  when an opener ends before the answer starts, "hmm" or "umm" follows at once and every 2.5 s, twice at most; a
+  revised turn gets no second opener; "are you broken" gets no opener.
+
 ### Waiting for the next install
 
 - (none yet)

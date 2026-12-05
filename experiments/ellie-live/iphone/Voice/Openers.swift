@@ -19,7 +19,7 @@ enum Openers {
         if has(#"^(hi|hello|hey|yo|good (morning|evening|night|afternoon)|thanks|thank you|bye|okay bye)\b|how are you|how's it going"#) { return nil }
         // Complaints and corrections: in the 15:40 call, sharing openers on them bent the answer ("Okay, so what I'm
         // hearing is my bad", "I feel like I'm sorry").
-        if has(#"you (didn't|don't|did not|missed|just|keep|never|gotta|have to|need to)|interrupt|^(no|nope|wait|stop|sorry|actually|dude|bro)\b|listen to me|\bi (said|meant|asked)\b|(do|say) (it|that) again|are you (waiting|listening|there|okay)|can you hear|why (are|did|do) you|that's (wrong|not right|not what)|not what i"#) { return nil }
+        if has(#"you (didn't|don't|did not|missed|just|keep|never|gotta|have to|need to)|interrupt|^(no|nope|wait|stop|sorry|actually|dude|bro)\b|listen to me|\bi (said|meant|asked)\b|(do|say) (it|that) again|are you (waiting|listening|there|okay|broken|working)|can you hear|why (are|did|do) you|that's (wrong|not right|not what)|not what i"#) { return nil }
         if has(#"\b(remind|reminder|my (calendar|schedule|email|emails|inbox|mail|list|lists|tasks|day|week)|weather|forecast|send|text|message|call|set an? |add .* to|am i (free|busy)|news|search|look up)\b"#) { return nil }
         if has(#"^(should i|do you think|what do you think|what would you|what should|which (is|one|would)|would you|is it worth|how do you feel)"#) { return .opinion }
         if has(#"^(what|who|whom|whose|where|when|why|how|which|tell me|explain|can you (tell|explain)|do you know (what|who|where|when|why|how|which))\b"#) { return .fact }
@@ -30,10 +30,10 @@ enum Openers {
     /// Thinking sounds that start an opener, said in the same breath as its frame (srijan heard a separate "yeah"
     /// before an opener as a gap: they are one phrase now).
     static let starts: [Kind: [String]] = [
-        .fact: ["Hmm,", "Hmm, okay,", "Ooh, okay,", "Hmm, let me think,", "Okay, hmm,"],
-        .yesNo: ["Hmm,", "Hmm, well,", "Ooh,", "Okay, hmm,", "Hmm, let me think,"],
-        .opinion: ["Hmm,", "Ooh, that's a good one,", "Hmm, okay,", "Well, hmm,", "Ooh, okay,"],
-        .sharing: ["Oh,", "Ah,", "Oh, okay,", "Hmm,", "Ahh, okay,"],
+        .fact: ["Hmm,", "Hmm, okay,", "Ooh, okay,", "Hmm, let me think,", "Okay, hmm,", "Hmm, okay, let me think,"],
+        .yesNo: ["Hmm,", "Hmm, well,", "Ooh,", "Okay, hmm,", "Hmm, let me think,", "Hmm, okay, let me think,"],
+        .opinion: ["Hmm,", "Ooh, that's a good one,", "Hmm, okay,", "Well, hmm,", "Ooh, okay,", "Hmm, that's a good question,"],
+        .sharing: ["Oh,", "Ah,", "Oh, okay,", "Hmm,", "Ahh, okay,", "Oh, okay, hmm,", "Ahh, hmm, okay,"],
     ]
 
     // Spoken-English frames: srijan's own ("honestly, I think", "I think what I'd do is", "so yeah"), common
@@ -67,8 +67,13 @@ enum Openers {
         // A start that shares no word with the frame: "Okay, so" before "Okay so the short answer is" doubles.
         let words = { (s: String) in Set(s.lowercased().split { !$0.isLetter && $0 != "'" }) }
         let fits = starts[kind]!.filter { words($0).isDisjoint(with: words(frame)) }
+        // At least 6 words (about 2.2 s at speed 0.8): Gemini's answer usually comes 2 to 3 s after the turn ends, and
+        // an opener that runs into it sounds fine, while one that stops early leaves half a sentence hanging.
+        let count = { (s: String) in s.split(separator: " ").count }
+        let long = fits.filter { count($0) + count(frame) >= 6 }
+        let start = long.randomElement() ?? fits.max { count($0) < count($1) }
         let joined = frame.hasPrefix("I ") || frame.hasPrefix("I'") ? frame : frame.prefix(1).lowercased() + frame.dropFirst()
-        return (fits.randomElement() ?? "Hmm,") + " " + joined
+        return (start ?? "Hmm,") + " " + joined
     }
 
     /// Openers are said slower than the answer (Kokoro speed 1.0), so they sound like someone thinking aloud.

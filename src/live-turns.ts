@@ -69,12 +69,12 @@ const waiting = new Map<string, Waiter>();
 
 // Per-stage times of each turn, in ms from when the request arrived, logged once per turn under the frontend's
 // requestId so the phone's diag.log and this log join. Names and times only, never the words.
-type Timing = { requestId: string; mode: string; at: number; started?: number; firstText?: number };
+type Timing = { requestId: string; mode: string; at: number; started?: number; firstText?: number; steps?: string[] };
 const timings = new Map<string, Timing>();
 const since = (t: Timing) => Date.now() - t.at;
 function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout") {
   // Also kept in the data folder: the journal can be memory-only and a reboot lost a whole conversation's timings.
-  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTextMs: t.firstText, totalMs: since(t) };
+  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTextMs: t.firstText, totalMs: since(t), steps: t.steps };
   void appendFile(path.join(config.dataDir, "live-timing.jsonl"), JSON.stringify(row) + "\n", { mode: 0o600 }).catch(() => {});
   log.info({ requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started,
     firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
@@ -132,6 +132,18 @@ function spoken(text: string, opener: string, heard: string | undefined): string
     ? `(They interrupted your last spoken reply${heard ? `; they heard only: "${heard.replaceAll('"', "'")}"` : " before you said anything"}. Stop and answer what they say now.) ${body}`
     : body;
 }
+
+/** Called by the agent after each model step of a live turn ("conversation 1840ms"), kept with the turn's timing:
+ * the Pi's journal is not kept, and a slow turn needs to say which step was slow. */
+export function liveStep(id: string | undefined, step: string): void {
+  const t = id ? timings.get(id) : undefined;
+  if (t) (t.steps ??= []).push(step);
+}
+
+// Aborted when the frontend withdraws a turn that already started (the person kept talking): the agent stops its
+// conversation-only step, which has no tools, rather than finish an answer nobody waits for and hold up the next one.
+const aborts = new Map<string, AbortController>();
+export const liveSignal = (id: string | undefined) => id ? aborts.get(id)?.signal : undefined;
 
 /** Called by the queue when a live turn's model work starts, so queue wait and answer time are told apart. */
 export function liveStarted(id: string | null | undefined): void {
@@ -286,6 +298,8 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (active.has(requestId)) return send(res, 409, { error: "this requestId is already waiting for a reply" });
     const id = messageId();
     timings.set(id, { requestId, mode: "ellie", at: arrived });
+    const abort = new AbortController();
+    aborts.set(id, abort);
     const reply = new Promise<string>((resolve, reject) => waiting.set(id, { resolve, reject }));
     // A draft for these exact words goes with the turn; respond() uses it only if the context still matches.
     const named = typeof body.draftId === "string" ? drafts.get(body.draftId) : undefined;
@@ -294,6 +308,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     log.info({ requestId, draft: typeof body.draftId === "string" ? named ? named.said === said ? "same words" : "different words" : "gone" : "none" }, "live turn");
     if (!deps.submit(id, said)) {
       attached.delete(id);
+      aborts.delete(id);
       waiting.delete(id);
       timings.delete(id);
       return send(res, 503, { error: "no owner is configured" });
@@ -309,6 +324,8 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       const t = timings.get(id);
       if (t) { timings.delete(id); logTiming(t, "abandoned"); }
       const withdrawn = deps.withdraw(id);
+      abort.abort();
+      aborts.delete(id);
       log.info({ withdrawn }, "live turn abandoned by the frontend");
     });
     const timer = setTimeout(() => settleLive(id, `No reply within ${Math.round(timeoutMs / 1000)} s`, true), timeoutMs);
@@ -330,6 +347,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     } finally {
       statuses.delete(id);
       attached.delete(id);
+      aborts.delete(id);
       clearTimeout(timer);
       active.delete(requestId);
     }
