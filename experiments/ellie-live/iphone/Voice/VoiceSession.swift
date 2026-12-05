@@ -1153,7 +1153,7 @@ final class VoiceSession: ObservableObject {
 
     /// Links, code and markdown are for reading, not saying.
     nonisolated static func speakable(_ text: String) -> String {
-        text.replacingOccurrences(of: #"https?://\S+"#, with: "the link in WhatsApp", options: .regularExpression)
+        Speakable.text(text.replacingOccurrences(of: #"https?://\S+"#, with: "the link in WhatsApp", options: .regularExpression))
             .replacingOccurrences(of: #"[*_`#>]"#, with: "", options: .regularExpression)
             // Dots after a word split it into a sentence of its own, and Kokoro says a lone "Hmm..." as noise.
             .replacingOccurrences(of: #"\.{3}|…"#, with: ",", options: .regularExpression)
