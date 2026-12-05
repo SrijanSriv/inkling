@@ -658,7 +658,7 @@ startLiveTurns({
     const current = getUsers().find(u => u.owner);
     if (!current) return false;
     const chatJid = `${current.phone}@s.whatsapp.net`;
-    onMessage({ source: "microphone", chatJid, phone: current.phone, senderName: current.name, text, images: [], plainText: false,
+    onMessage({ source: "microphone", voiceApp: true, chatJid, phone: current.phone, senderName: current.name, text, images: [], plainText: false,
       at: new Date(), key: { id, remoteJid: chatJid, fromMe: false } });
     return true;
   },
