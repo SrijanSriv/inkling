@@ -10,7 +10,7 @@ import { rawMusicReply, missingMusicDetails } from "./music-replies.js";
 import { codingEnabled, codingQuestions, codingTools, controlCoding } from "./coding.js";
 import OpenAI from "openai";
 import { hedgedStream, media, responses, tuned, type ResponseStream } from "./ai.js";
-import { liveDelta, liveDraft, liveSignal, liveStatus, liveStep, withoutFillers } from "./live-turns.js";
+import { liveDelta, liveDraft, liveFirstToken, liveSignal, liveStatus, liveStep, withoutFillers } from "./live-turns.js";
 import { createHash } from "node:crypto";
 import { endTurn, generation, startTurn, tool as trackTool, track, type Turn } from "./analytics.js";
 import { openLink } from "./browse.js";
@@ -1004,6 +1004,8 @@ export function recordVoiceTurn(chat: Chat, text: string, reply: string): void {
  * Complete sentences of a voice-app reply as the model writes them, so the phone can speak the first one before the
  * rest exists. Stops for good at anything the final clean-up would refuse or rewrite: the tool marker, a holding
  * line ("let me check"), or a claimed action. Only the conversation-only step uses it, which has no tools.
+ * The first piece may be a clause: five or more words up to a comma, so the phone's voice starts before a long first
+ * sentence ends (the quality report's "start Kokoro on the first clause"). It passes the same checks.
  */
 function sentenceStream(said: string, send: (sentence: string) => void): (delta: string) => void {
   let text = "", sent = 0, stopped = false;
@@ -1011,7 +1013,8 @@ function sentenceStream(said: string, send: (sentence: string) => void): (delta:
     if (stopped) return;
     text += delta;
     if (/^\s*[<{`]/.test(text)) { stopped = true; return; }
-    const end = /^[\s\S]*[.!?]["')]?(?=\s)/.exec(text.slice(sent))?.[0].length;
+    const end = /^[\s\S]*[.!?]["')]?(?=\s)/.exec(text.slice(sent))?.[0].length
+      ?? (sent === 0 ? /^(?:\S+\s+){4,}?\S+,(?=\s)/.exec(text)?.[0].length : undefined);
     if (!end) return;
     const upTo = text.slice(0, sent + end);
     if (voiceReply(upTo)?.kind !== "reply" || CLAIMS_ACTION.test(upTo) || isHoldingReply(upTo) || unsupportedActionClaim(upTo, [], said)) {
@@ -1257,7 +1260,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
         // The phone speaks finished sentences of this conversation-only step as they arrive (Ellie Live).
         let itemId: string | undefined;
         const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence));
-        stream.onText?.(event => { if ((itemId ??= event.itemId) === event.itemId) feed(event.delta); });
+        stream.onText?.(event => { if ((itemId ??= event.itemId) === event.itemId) { liveFirstToken(batch.at(-1)?.requestId); feed(event.delta); } });
       }
       // Streaming shows the moment a search or tool starts, so the acknowledgement lands within a second or two.
       stream.on("response.output_item.added", ({ item }) => {

@@ -69,12 +69,14 @@ const waiting = new Map<string, Waiter>();
 
 // Per-stage times of each turn, in ms from when the request arrived, logged once per turn under the frontend's
 // requestId so the phone's diag.log and this log join. Names and times only, never the words.
-type Timing = { requestId: string; mode: string; at: number; started?: number; firstText?: number; steps?: string[] };
+// firstToken: the model's first words; firstText: the first words sent to the phone (a clause or sentence);
+// error: why a failed turn failed (the provider's message, never the person's words).
+type Timing = { requestId: string; mode: string; at: number; started?: number; firstToken?: number; firstText?: number; steps?: string[]; error?: string };
 const timings = new Map<string, Timing>();
 const since = (t: Timing) => Date.now() - t.at;
 function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout") {
   // Also kept in the data folder: the journal can be memory-only and a reboot lost a whole conversation's timings.
-  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTextMs: t.firstText, totalMs: since(t), steps: t.steps };
+  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTokenMs: t.firstToken, firstTextMs: t.firstText, totalMs: since(t), steps: t.steps, error: t.error };
   void appendFile(path.join(config.dataDir, "live-timing.jsonl"), JSON.stringify(row) + "\n", { mode: 0o600 }).catch(() => {});
   log.info({ requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started,
     firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
@@ -108,6 +110,8 @@ export function liveDelta(id: string | undefined, sentence: string): void {
   if (!s) return;
   const text = s.streamed ? sentence : afterOpener(sentence, s.opener);
   s.streamed = true;
+  const t = timings.get(id!);
+  if (t && t.firstText === undefined) t.firstText = since(t);
   if (text) s.send({ delta: text });
 }
 
@@ -131,6 +135,12 @@ function spoken(text: string, opener: string, heard: string | undefined): string
   return heard !== undefined
     ? `(They interrupted your last spoken reply${heard ? `; they heard only: "${heard.replaceAll('"', "'")}"` : " before you said anything"}. Stop and answer what they say now.) ${body}`
     : body;
+}
+
+/** Called by the agent with the first text the model streams in a live turn's conversation-only step. */
+export function liveFirstToken(id: string | undefined): void {
+  const t = id ? timings.get(id) : undefined;
+  if (t && t.firstToken === undefined) t.firstToken = since(t);
 }
 
 /** Called by the agent after each model step of a live turn ("conversation 1840ms"), kept with the turn's timing:
@@ -161,6 +171,7 @@ export function settleLive(id: string | null | undefined, reply: string, failed 
   const t = id ? timings.get(id) : undefined;
   if (t) {
     timings.delete(id!);
+    if (failed) t.error = reply.slice(0, 200);
     logTiming(t, failed ? (reply.startsWith("No reply within") ? "timeout" : "failed") : "replied");
   }
   const w = id ? waiting.get(id) : undefined;
@@ -372,7 +383,11 @@ export function startLiveTurns(deps: LiveDeps): void {
   if (!config.liveSecret) return;
   if (config.liveSecret.length < 32) return log.error("INKLING_LIVE_SECRET must be at least 32 characters; live turns are off");
   if (!privateAddress(config.liveHost)) return log.error("INKLING_LIVE_HOST must be loopback or a Tailscale address; live turns are off");
-  liveServer(deps, config.liveSecret, config.liveTimeoutMs)
+  const server = liveServer(deps, config.liveSecret, config.liveTimeoutMs);
+  // Node closes an idle connection after 5 s, and turns come further apart: keep the phone's connection for two
+  // minutes so a turn doesn't wait for a new one over Tailscale (10-120 ms from the Mac, 2026-12-06).
+  server.keepAliveTimeout = 120_000;
+  server
     .listen(config.livePort, config.liveHost, () => log.info(`live turns listening on ${config.liveHost}:${config.livePort}`))
     .on("error", (err) => log.error({ err }, "live turns could not start"));
 }
