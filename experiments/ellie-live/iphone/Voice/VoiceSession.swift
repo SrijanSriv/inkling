@@ -80,18 +80,42 @@ final class VoiceModels: ObservableObject {
     }
     static let voice = "af_heart"
 
-    /// An opener's audio, said inside a longer sentence (so it sounds unfinished) and slower than the answer. Said in one breath: one piece (one intonation), no commas, cut out of the carrier sentence. Commas made it
-    /// choppy: phrase by phrase "like you're having an aneurysm", and with pauses put in at commas "very choppy"
-    /// (srijan, 2026-12-05). The text keeps its commas for captions and for the backend to repeat.
+    /// The words as said: "Hmmm" is longer and more like a hum than "Hmm" (the text keeps "Hmm").
+    nonisolated static func spoken(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\b([Hh])mm\b"#, with: "$1mmm", options: .regularExpression)
+    }
+
+    /// An opener's audio, said inside a longer sentence (so it sounds unfinished) and slower than the answer, with
+    /// Kokoro's own commas, cut at the end of its last word. srijan, 2026-12-05: phrase by phrase sounded "like you're
+    /// having an aneurysm", silence put in at commas "very choppy", and no commas at all "blazing fast" next to the
+    /// answer. Leading silence is kept to 30 ms so it starts at once.
     static func opener(_ text: String, _ tts: KokoroAneManager, speed: Float = Openers.speed) async throws -> [Float] {
-        // "Hmmm" is said longer and more like a hum than "Hmm"; the text keeps "Hmm".
-        let said = text.replacingOccurrences(of: #"\b([Hh])mm\b"#, with: "$1mmm", options: .regularExpression)
-            .replacingOccurrences(of: ",", with: "")
-        let r = try await tts.synthesizeDetailed(text: said + Openers.carrier, voice: voice, speed: speed)
-        let cut = Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16)
-        // Kokoro starts with about 0.4 s of silence: keep 30 ms of it, so the opener starts sooner.
+        let r = try await tts.synthesizeDetailed(text: spoken(text) + Openers.carrier, voice: voice, speed: speed)
+        let cut = Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16, padMs: 0, fadeMs: 25)
         let first = cut.firstIndex { abs($0) > 0.01 } ?? 0
-        return Array(cut[max(0, first - 720)...])
+        let last = (cut.lastIndex { abs($0) > 0.01 } ?? cut.count - 1) + 1
+        return Array(cut[max(0, first - 720)..<min(cut.count, last + 480)])
+    }
+
+    /// The answer's first sentence as the continuation of the opener: said together with it (so the intonation
+    /// carries on instead of starting a new sentence), at a speed between the opener's and the answer's, then the
+    /// opener's words cut off the front. Starts at the space after the opener: Kokoro's own gap, with no leading
+    /// silence. In the 17:01 call the answer restarted "in normal tone" after the opener (srijan).
+    static func continuation(of opener: String, _ sentence: String, _ tts: KokoroAneManager) async throws -> [Float] {
+        let r = try await tts.synthesizeDetailed(text: spoken(opener) + " " + sentence, voice: voice, speed: 0.9)
+        let total = r.predictedDurations.reduce(0) { $0 + Int($1) }
+        guard total > 0, r.inputIds.count == r.predictedDurations.count else { return r.samples }
+        let perFrame = Double(r.samples.count) / Double(total)
+        let words = opener.split(separator: " ").count
+        var spaces = 0, frames = 0
+        for (id, d) in zip(r.inputIds, r.predictedDurations) {
+            if id == 16 { spaces += 1; if spaces == words { break } }
+            frames += Int(d)
+        }
+        guard spaces == words else { return r.samples }
+        var out = Array(r.samples[min(r.samples.count, Int(Double(frames) * perFrame))...])
+        for i in 0..<min(240, out.count) { out[i] *= Float(i) / 240 }
+        return out
     }
     enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
     struct Step: Identifiable { let id: String; var title: String; var state: StepState }
@@ -208,7 +232,7 @@ final class VoiceModels: ObservableObject {
         let t = KokoroAneManager(version: .v3)
         try await t.initialize(preloadVoices: [Self.voice])
         // Fillers are the same audio every run: synthesize once, then read them from disk.
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-breath-\(Self.voice)")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-v5-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for f in FillerPicker.fillers + Backchannel.all + Bridges.all {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
@@ -1076,12 +1100,17 @@ final class VoiceSession: ObservableObject {
             // The voice may still be loading on the first turn.
             guard let tts = await VoiceModels.shared.voice() else { return }
             let opening = self?.openerMaking
+            var after = opener  // the first sentence carries on from the opener
             for await sentence in stream {
                 guard !Task.isCancelled else { return }
-                guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) else { continue }
+                let samples: [Float]
+                if let o = after, let s = try? await VoiceModels.continuation(of: o, sentence, tts) { samples = s }
+                else if let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) { samples = r.samples }
+                else { continue }
+                after = nil
                 await opening?.value  // an opener made on the spot goes first
                 guard let self, !Task.isCancelled else { return }
-                self.play(r.samples, text: sentence)
+                self.play(samples, text: sentence)
             }
         }
         Task { [weak self] in

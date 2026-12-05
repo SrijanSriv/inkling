@@ -78,10 +78,9 @@ enum Openers {
         return (start ?? "Hmm,") + " " + joined
     }
 
-    /// Openers are said slower than the answer (Kokoro speed 1.0), in one breath with no commas, so they sound like
-    /// someone thinking aloud (2026-12-05: phrase by phrase sounded "like you're having an aneurysm", and pauses put
-    /// in at commas "very choppy").
-    static let speed: Float = 0.75
+    /// Openers are said slower than the answer (Kokoro speed 1.0), so they sound like someone thinking aloud; the
+    /// answer's first sentence carries on from them at 0.9 (`VoiceModels.continuation`).
+    static let speed: Float = 0.8
 
     /// The words a carrier adds after the opener, so Kokoro says the opener mid-sentence (rising, unfinished) rather
     /// than as a finished sentence; they are cut off again.
