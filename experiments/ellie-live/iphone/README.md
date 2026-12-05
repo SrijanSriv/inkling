@@ -11,14 +11,22 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `b021275`, installed 2026-12-05 at srijan's request (before it, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `0b74c97`, installed 2026-12-05 at srijan's request (before it, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
-sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), and a slow draft racing the turn's own request (#26). Fixes waiting for the next install go in the list below.
+sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), a slow draft racing the turn's own request (#26), and no model fillers in voice app replies (#27). Fixes waiting for the next install go in the list below.
 
-### In the installed build (b021275)
+### In the installed build (0b74c97)
+
+- After the 17:54 call ("went really bad"): Gemini wrote its own "Hmm... okay," (copied from openers in history),
+  and the phone said the lone "Hmm..." as noise ("Ah, shoot", "Huh?"). The Pi now tells the model not to add
+  fillers and strips leading ones from speech and saved history (#27); the phone turns dots into commas and never
+  speaks a sentence that is only thinking sounds. "okay what do you think..." got "Yes." as a backchannel: lead-in
+  words no longer hide a question. Her own "moment" (from "One moment.") confirmed a barge-in and cut off the AQI
+  answer: up to three words that are all hers no longer do. After that Parakeet returned no words for the rest of
+  the call with its errors dropped silently; failures are now logged and reset the recognizer (cause not confirmed).
 
 - After the 17:24 call ("doing very well"; openers should be slower than the answer, hums longer, some "coarse"):
   openers at speed 0.7, the first thinking sound stretched 1.6x without changing its pitch (`Openers.ponder`, WSOLA)
