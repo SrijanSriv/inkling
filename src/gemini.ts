@@ -12,9 +12,22 @@ type Body = OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
 type Item = { type?: string; role?: string; content?: string | { type: string; text?: string; refusal?: string; image_url?: string | null }[];
   name?: string; arguments?: string; call_id?: string; output?: unknown; encrypted_content?: string | null };
 
+// Node's fetch drops an idle connection after 4 s, and voice turns come further apart: each one paid a new TLS
+// connection to Google (about 450 ms on the Pi after 10 s idle, against 90 ms reused, 2026-12-06). The global
+// dispatcher (the documented undici symbol) is swapped for one of its own class that keeps connections for
+// 5 minutes; Node 20 ships no importable undici, and a fetch of a data: URL creates the dispatcher offline.
+const DISPATCHER = Symbol.for("undici.globalDispatcher.1");
+function keepConnectionsWarm(): void {
+  void fetch("data:,").then(() => {
+    const current = (globalThis as Record<symbol, unknown>)[DISPATCHER] as { constructor: new (o: object) => unknown } | undefined;
+    if (current) (globalThis as Record<symbol, unknown>)[DISPATCHER] = new current.constructor({ keepAliveTimeout: 300_000, keepAliveMaxTimeout: 600_000 });
+  }).catch(() => {});
+}
+
 let client: OpenAI | undefined;
 function gemini(): OpenAI {
   if (client) return client;
+  keepConnectionsWarm();
   const file = process.env.INKLING_GEMINI_API_KEY_FILE;
   const apiKey = process.env.GEMINI_API_KEY?.trim() || (file ? readFileSync(file,"utf8").trim() : "");
   if (!apiKey) throw new Error("Set GEMINI_API_KEY or INKLING_GEMINI_API_KEY_FILE for Gemini.");

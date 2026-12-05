@@ -383,7 +383,11 @@ export function startLiveTurns(deps: LiveDeps): void {
   if (!config.liveSecret) return;
   if (config.liveSecret.length < 32) return log.error("INKLING_LIVE_SECRET must be at least 32 characters; live turns are off");
   if (!privateAddress(config.liveHost)) return log.error("INKLING_LIVE_HOST must be loopback or a Tailscale address; live turns are off");
-  liveServer(deps, config.liveSecret, config.liveTimeoutMs)
+  const server = liveServer(deps, config.liveSecret, config.liveTimeoutMs);
+  // Node closes an idle connection after 5 s, and turns come further apart: keep the phone's connection for two
+  // minutes so a turn doesn't wait for a new one over Tailscale (10-120 ms from the Mac, 2026-12-06).
+  server.keepAliveTimeout = 120_000;
+  server
     .listen(config.livePort, config.liveHost, () => log.info(`live turns listening on ${config.liveHost}:${config.livePort}`))
     .on("error", (err) => log.error({ err }, "live turns could not start"));
 }
