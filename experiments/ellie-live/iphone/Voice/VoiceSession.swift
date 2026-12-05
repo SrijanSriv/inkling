@@ -304,7 +304,10 @@ final class VoiceSession: ObservableObject {
 
     private func configureAudio() throws {
         let s = AVAudioSession.sharedInstance()
-        try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        // Bluetooth headphones play Ellie (A2DP); the phone's own mic listens. A headset's call mic (HFP) can be
+        // narrowband: in two calls on 2026-12-05 it carried nothing above 4 kHz, and Parakeet heard no words at all,
+        // even 20 dB louder, while whisper heard every one.
+        try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothA2DP])
         try s.setActive(true)
         // Echo cancellation: Ellie's own voice must not count as the person speaking.
         try engine.inputNode.setVoiceProcessingEnabled(true)
