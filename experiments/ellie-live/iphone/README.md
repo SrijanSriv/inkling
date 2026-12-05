@@ -11,14 +11,20 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `7107b8b`, installed 2026-12-05 at srijan's request (before it, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `b021275`, installed 2026-12-05 at srijan's request (before it, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), and a slow draft racing the turn's own request (#26). Fixes waiting for the next install go in the list below.
 
-### In the installed build (7107b8b)
+### In the installed build (b021275)
+
+- After the 17:24 call ("doing very well"; openers should be slower than the answer, hums longer, some "coarse"):
+  openers at speed 0.7, the first thinking sound stretched 1.6x without changing its pitch (`Openers.ponder`, WSOLA)
+  with one 160 ms beat after it, and the answer's first sentence carrying on at 0.85. Kokoro's "Hmmm" spelling was
+  the coarse sound (voicing 0.59 against 0.87 for a stretched "Hmm") and is gone. Openers take about 0.5 s each to
+  make. Before and after: `results/opener-ponder-2026-12-05.m4a` (local). Fillers cached in `fillers-v6-af_heart`.
 
 - After the 17:01 call (opener "blazing fast", answer "in normal tone"): the opener keeps Kokoro's own commas at
   speed 0.8 and is cut at the end of its last word; the answer's first sentence is synthesized together with the
