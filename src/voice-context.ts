@@ -18,8 +18,8 @@ export function voiceReply(raw: string): { kind: "reply" | "tools"; reply: strin
 /** A speed hint only: unrecognised requests can still route to tools through the model. Never an access check. */
 export function voiceTask(text: string): boolean {
   const names = [config.name, ...config.aliases].filter(Boolean).map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
-  // A voice-app note about an interrupted reply comes first in the text: it is not the request.
-  const request = text.trim().replace(/^\(They interrupted your last spoken reply[^)]*\)\s*/u, "").replace(new RegExp(`^(?:hey\\s+)?(?:${names.join("|")})[\\s,!:]+`,"iu"), "");
+  // Voice-app notes (an interrupted reply, an opener already said) come first in the text: they are not the request.
+  const request = text.trim().replace(/^(?:\((?:They interrupted your last spoken reply|You already began your spoken reply)[^)]*\)\s*)+/u, "").replace(new RegExp(`^(?:hey\\s+)?(?:${names.join("|")})[\\s,!:]+`,"iu"), "");
   // Topic nouns and past-tense descriptions are conversation, not evidence of an action request.
   // Other requests still reach every permitted tool through VOICE_TOOLS.
   return /^(?:(?:hey|hi|okay|ok|please|can you|could you|would you)\s*[,!]?\s*)*(?:play|pause|stop|skip|queue|remind|search|find|open|browse|send|schedule|book|create|save|remember|forget|draw)\b/iu.test(request)
