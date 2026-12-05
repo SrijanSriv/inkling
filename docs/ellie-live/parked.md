@@ -33,3 +33,16 @@ The living-room conversation showed that a noisy room still confuses turn-taking
 Measured on the M1: see [results-lfm.md](results-lfm.md). lfm answers single questions and relays injected
 results in about 0.3 s, and fails three-turn memory in about 4 of 5 scenarios. With fact notes kept by the app it answers 42 of 50. Open: whether it runs fast
 enough on the iPhone, and whether it is worth adding as a quick-reply voice next to ellie.
+
+## Faster models for the voice brain (2026-12-05)
+
+The voice app now uses gemini-3.1-flash-lite (`INKLING_LIVE_MODEL` on the Pi, from #18). On the Mac it reached
+first words in 0.76 s p50 against 3.4 s for gemini-3.5-flash-lite (about 20 alternating calls each, synthetic
+prompts; `experiments/ellie-live/results/gemini-models-mac-2026-12-05.jsonl`). Both chose the right tool in 32 of
+32 synthetic voice requests. gemini-2.5-flash-lite is no longer served.
+
+Parked: try other providers. Artificial Analysis (2026-12) lists Cerebras gpt-oss-120b at 0.66 s median first
+token, Groq gpt-oss-20b at 1.2 s and Groq Llama 3.3 70B at 1.4 s, against 4.9 s for 3.5 Flash-Lite. Cerebras has
+no permanent free tier. Groq has one, but it is a new third party and needs srijan's yes. A local model on the M1
+is the other option (research report, "Hedge against 503s and long tails"). Measure each against 3.1 Flash-Lite
+with the Pi's per-turn `live turn timing` logs, and check tool choice and time formats as in #18.
