@@ -217,6 +217,7 @@ final class VoiceSession: ObservableObject {
     private var echoRms: Float = 0            // loudness of what Ellie is playing now
     private var lastVoiced = Date()           // the last frame with speech, for timing
     private var sentencesIn: AsyncStream<String>.Continuation?  // the reply being spoken, sentence by sentence
+    private var heardBeforeCut: String?  // what the person heard of the last reply before cutting in, sent once
     private var awaitingFirstAudio: Date?     // end of the person's speech, until the reply's first audio plays
     private var started = Date()
     private var turnCount = 0
@@ -535,6 +536,7 @@ final class VoiceSession: ObservableObject {
         switch phase {
         case .speaking:
             let said = playedSoFar()
+            heardBeforeCut = said
             request?.cancel()  // the rest of a streamed reply is not wanted
             stopSpeaking()
             if let id = speakingCaption, let i = captions.firstIndex(where: { $0.id == id }) {
@@ -625,6 +627,8 @@ final class VoiceSession: ObservableObject {
         // only to acknowledge, it answered anyway in 10 of 10 tries on the Mac, sometimes wrongly ("I can't send
         // reminders"). The thinking sounds stay as the acknowledgement.
         let lfm = settings.voice == "lfm" ? VoiceModels.shared.lfm : nil
+        let heard = heardBeforeCut
+        heardBeforeCut = nil
         request = Task { [weak self] in
             // A thinking sound only if the answer is slow, and not every time (Kokoro voice only).
             let filler = Task { [weak self] in
@@ -638,7 +642,13 @@ final class VoiceSession: ObservableObject {
                 Diag.log("asking \(requestId) (\(words.count) characters)")
                 // The reply is spoken as it streams in: each finished sentence goes to the voice at once.
                 var buffer = "", caption: UUID?
-                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history) { [weak self] delta in
+                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history, heard: heard, onStatus: { [weak self] status in
+                    // Ellie's tools started: say so, in her words, while they run. It names what started, never a result.
+                    guard let self, !Task.isCancelled, self.phase == .thinking || self.phase == .speaking else { return }
+                    Diag.log("status \(requestId) after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
+                    self.captions.append(Caption(fromEllie: true, text: status))
+                    self.speakStreamed(status)
+                }) { [weak self] delta in
                     guard let self, !Task.isCancelled, self.phase == .thinking || self.phase == .speaking else { return }
                     if caption == nil {
                         Diag.log("first words after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")

@@ -15,7 +15,7 @@ The installed build is commit `845d488`, installed 2026-12-05 at srijan's reques
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
-gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19). Fixes waiting for the next install go in the list below.
+gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), and streamed tool status plus interruption context (#20). Fixes waiting for the next install go in the list below.
 
 ### In the installed build (845d488)
 
@@ -47,6 +47,10 @@ gemini-3.1-flash-lite for voice turns (#18), and a second model request when the
   dropped: in the 12:19 conversation Apple gave no words for 3 of 5 turns, and they were thrown away. The wait ends
   as soon as a final result settles the words (it used to wait the whole 2 s, on every turn).
 - The voice goes back to Kokoro once (LFM misrelayed most answers); LFM stays in Settings, marked experimental.
+
+- While Ellie's tools run, the app speaks her status line ("Checking your calendar."), from the Pi (#20).
+- After a barge-in, the next request carries what the person heard of the cut-off reply (`heard`), so Ellie knows
+  she was stopped.
 
 ### Waiting for the next install
 

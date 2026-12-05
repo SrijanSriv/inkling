@@ -105,35 +105,42 @@ enum Keychain {
 enum Ellie {
     /// Gemini's "high demand" 503 usually clears within a moment: one quick retry, unless words already arrived.
     /// `onDelta` gets the reply as it is written (direct mode streams; Ellie mode answers in one piece).
-    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = [], onDelta: @escaping @MainActor (String) -> Void = { _ in }) async throws -> String {
+    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = [], heard: String? = nil,
+                    onStatus: @escaping @MainActor (String) -> Void = { _ in }, onDelta: @escaping @MainActor (String) -> Void = { _ in }) async throws -> String {
         var got = false
         let relay: @MainActor (String) -> Void = { got = true; onDelta($0) }
-        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history, onDelta: relay) } catch let e as EllieError {
+        let status: @MainActor (String) -> Void = { got = true; onStatus($0) }
+        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history, heard: heard, onStatus: status, onDelta: relay) } catch let e as EllieError {
             guard !got, let d = e.detail, EllieError.busy(d) else { throw e }
             Diag.log("busy, retrying once")
             try await Task.sleep(for: .milliseconds(400))
-            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history, onDelta: onDelta)
+            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history, heard: heard, onStatus: onStatus, onDelta: onDelta)
         }
     }
 
-    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption], onDelta: @escaping @MainActor (String) -> Void) async throws -> String {
+    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption], heard: String?,
+                                onStatus: @escaping @MainActor (String) -> Void, onDelta: @escaping @MainActor (String) -> Void) async throws -> String {
         guard let secret = settings.secret, let base = URL(string: settings.url) else { throw EllieError.notConfigured }
         var req = URLRequest(url: base.appendingPathComponent("v1/turn"), timeoutInterval: 130)
         req.httpMethod = "POST"
         req.setValue("Bearer \(secret)", forHTTPHeaderField: "authorization")
         req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        var body: [String: Any] = [
             "requestId": requestId, "text": text, "mode": settings.mode, "stream": true,
             // Ellie keeps her own history; a direct call only knows what the phone sends.
             "history": settings.mode == "direct" ? history.suffix(40).map { ["who": $0.fromEllie ? "ellie" : "person", "text": String($0.text.prefix(2000))] } : [],
-        ] as [String: Any])
+        ]
+        // What the person heard of the last reply before cutting in, so Ellie knows she was stopped.
+        if let heard { body["heard"] = String(heard.prefix(1000)) }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 200, response.mimeType == "application/x-ndjson" {
-                // A streamed reply: {"delta"} lines, then {"reply"} or {"error"}.
+                // A streamed reply: {"status"} lines while Ellie's tools run, {"delta"} lines, then {"reply"} or {"error"}.
                 for try await line in bytes.lines {
                     guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if let s = o["status"] as? String { await onStatus(s) }
                     if let d = o["delta"] as? String { await onDelta(d) }
                     if let r = o["reply"] as? String { return r }
                     if let e = o["error"] as? String { throw EllieError.failed(e) }
