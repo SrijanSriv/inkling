@@ -72,6 +72,25 @@ Some answers speak as the user ("My dog is called Miso"). That wording counts as
 
 So memory kept by the app works, best as fact notes. The fact notes in this run were written by the test script. In the app, something must write them: ellie, or another model with real memory.
 
+## Who writes the memory (second follow-up)
+
+A third run on q4 compared four ways to keep the memory, alternating in two rounds of 25 scenarios each. The user's lines reached each writer as exact text, so these are best cases with perfect hearing.
+
+| Memory | Name and corrected colour | Time per note, p50 / p95 |
+| --- | --- | --- |
+| The user's own words so far, no model | 46 of 50 | none |
+| Notes by apple's on-device model | 22 of 50 | 2.5 / 4.4 s |
+| Notes by gemini | 21 of 50 | 3.5 / 4.8 s |
+| Notes by lfm, one-shot text call | 7 of 50 | 2.9 / 21.5 s |
+
+The user's own words beat gemini notes (Fisher exact p < 0.0001). Apple notes and gemini notes are level (p = 1.0).
+
+Gemini hit its rate limit in 31 of 100 note writes (HTTP 429), so those notes stayed stale. Without those scenarios it scored 21 of 33.
+
+Apple notes held the name and the corrected colour in 48 of 50 final notes, so the notes themselves were good. Apple wrote them in the second person ("Your dog is called Miso"), and lfm then answered as the user, or lost the thread. The earlier script notes used the third person and scored 42 of 50. A third-person prompt may close the gap. This note does not test that prompt.
+
+The user's own words work because they keep the correction word for word and leave out lfm's earlier mistakes. In a long conversation this list grows past the context, so it needs a window of recent turns. Notes may then hold the older facts. Nothing here tests long conversations.
+
 ## What this means for the voice app
 
 lfm fits a narrow frontend job: short answers and spoken relays of results from ellie, with audio in about 0.3 s. lfm cannot keep the conversation itself. With fact notes handed in on every turn, lfm answered 42 of 50 memory scenarios. Ellie, or a larger model, must write those notes.
