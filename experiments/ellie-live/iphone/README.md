@@ -11,13 +11,13 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `6cbb99d`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
+The installed build is commit `3b3dae2`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21). Fixes waiting for the next install go in the list below.
 
-### In the installed build (6cbb99d)
+### In the installed build (3b3dae2)
 
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
@@ -58,6 +58,14 @@ gemini-3.1-flash-lite for voice turns (#18), and a second model request when the
   as srijan asked; the thinking sound then waits 1.8 s (6cbb99d).
 - Sentences over 70 characters are spoken clause by clause at their commas, so the voice starts sooner and has no
   gap after a short first sentence (6cbb99d).
+
+- Parakeet's input is evened out first (gain 1x to 6x toward voice peaks of 0.35). In the 14:06 call, two
+  questions spoken about 11 dB quieter came back with no words; replayed on the Mac with the gain, both transcribe
+  word for word (3b3dae2).
+- "Transcript unchanged" waits 3 s for Parakeet instead of 1.5 s: it cut two turns mid-sentence while the person
+  was still talking (3b3dae2).
+- "yeah", "hmm" and the thinking sounds trail off (`Trail.swift`): Kokoro ends each with a 2 to 4 semitone fall
+  whatever the punctuation; the clip now holds the pitch at the word's midpoint and fades over about 0.25 s (3b3dae2).
 
 ### Waiting for the next install
 
