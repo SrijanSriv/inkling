@@ -22,6 +22,16 @@ func weaklyHanging(_ transcript: String?) -> Bool {
     return words.last.map { weakHangingWords.contains(String($0)) } ?? false
 }
 
+/// Short words that stop Ellie at once during a barge-in, even when she has just said them herself.
+let stopWords: Set<String> = ["no", "nope", "stop", "wait", "hold on", "hang on", "one sec", "one second", "shut up", "ruko", "bas"]
+
+/// A barge-in transcript that starts with a stop word ("no", "wait, actually").
+func startsWithStop(_ transcript: String) -> Bool {
+    let words = transcript.lowercased().split { !($0.isASCII && ($0.isLetter || $0 == "'")) }.map(String.init)
+    guard let first = words.first else { return false }
+    return stopWords.contains(first) || (words.count > 1 && stopWords.contains(first + " " + words[1]))
+}
+
 /// nil: no transcript vote. Empty after speech: the recognizer has not caught up, so the sentence counts as open.
 func hanging(_ transcript: String?) -> Bool {
     guard let transcript else { return false }

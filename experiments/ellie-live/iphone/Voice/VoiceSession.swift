@@ -510,7 +510,15 @@ final class VoiceSession: ObservableObject {
                             }
                             // Her own last words can still be in the recognizer when she pauses: in the 17:54 call
                             // "moment" (from her "One moment.") cut off the answer it was waiting for.
-                            if !text.trimmingCharacters(in: .whitespaces).isEmpty, self.onlyHerWords(text) {
+                            // "No", "stop", "wait" can be her own words too, but with a voice still going while she is
+                            // paused (her echo is gone) they are the person's: stop at once, not after the 1.5 s wait.
+                            if startsWithStop(text), pausedVoiced >= 3 {
+                                Diag.log("barge-in confirmed by a stop word after \(Int(Date().timeIntervalSince(since) * 1000)) ms")
+                                tentative = nil
+                                wasSpeaking = false
+                                self.personSpoke()
+                                if speech { self.lastVoiced = Date() }
+                            } else if !text.trimmingCharacters(in: .whitespaces).isEmpty, self.onlyHerWords(text) {
                                 if !echoLogged { Diag.log("barge-in words are her own (\(text.count) characters): waiting"); echoLogged = true }
                             } else if !text.trimmingCharacters(in: .whitespaces).isEmpty {
                                 Diag.log("barge-in confirmed by words after \(Int(Date().timeIntervalSince(since) * 1000)) ms")

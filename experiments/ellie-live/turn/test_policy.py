@@ -1,7 +1,7 @@
 import random
 
 from fillers import FillerPicker
-from policy import Phase, Rules, TurnPolicy, hanging
+from policy import starts_with_stop, Phase, Rules, TurnPolicy, hanging
 
 
 def drive(policy, frames):
@@ -78,3 +78,10 @@ def test_weak_hanging_word_yields_to_a_confident_smart_turn():
     assert [e for e in unsure if e.phase is Phase.HARD_END][0].reason == "silence ceiling"
     strong = drive(TurnPolicy(Rules(ceiling_ms=1600)), [(True, None, "")] * 5 + [(False, 0.99, "a table for")] * 60)
     assert [e for e in strong if e.phase is Phase.HARD_END][0].reason == "silence ceiling"
+
+
+def test_stop_words_start_a_barge_in():
+    for t in ["no", "No.", "wait, actually", "Hold on", "stop it", "one sec"]:
+        assert starts_with_stop(t), t
+    for t in ["know what", "not now", "I said no", "", "one", "hold"]:
+        assert not starts_with_stop(t), t

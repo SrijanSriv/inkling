@@ -35,6 +35,15 @@ CLOSED = {"thank you", "thanks", "excuse me", "see you", "love you", "help me", 
 WEAK = {"you", "me", "that", "of", "is", "was", "are"}
 
 
+STOP = {"no", "nope", "stop", "wait", "hold on", "hang on", "one sec", "one second", "shut up", "ruko", "bas"}
+
+
+def starts_with_stop(transcript: str) -> bool:
+    """A barge-in that starts with a stop word ends Ellie's speech at once, even if she just said the word."""
+    w = re.findall(r"[a-z']+", transcript.lower())
+    return bool(w) and (w[0] in STOP or (len(w) > 1 and f"{w[0]} {w[1]}" in STOP))
+
+
 def weakly_hanging(transcript: str | None) -> bool:
     words = re.findall(r"[a-z']+", (transcript or "").lower())
     return bool(words) and words[-1] in WEAK
