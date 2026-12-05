@@ -29,7 +29,7 @@ import { mailReviewEnabled, startMailReview } from "./mail-review.js";
 import { microphoneLink, microphoneReply, microphoneMuteSwitch, microphonePhysicalMuted, startMicrophone } from "./microphone.js";
 import { speak } from "./voice.js";
 import { RoomSpeech } from "./room-speech.js";
-import { settleLive, startLiveTurns } from "./live-turns.js";
+import { liveStarted, settleLive, startLiveTurns } from "./live-turns.js";
 import { voiceErrorText } from "./voice-intake.js";
 import { startScheduler, type RunJob } from "./schedule.js";
 import { startChanges } from "./changes.js";
@@ -283,6 +283,7 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
     try {
       const incoming: Incoming[] = batch.map(({ msg, user }) => ({ ...msg, requestId: msg.key.id || undefined, from: user.name }));
       const agentStarted = Date.now();
+      liveStarted(last.key.id);
       const preparation=last.source==="microphone"&&!last.group&&last.key.id?roomSpeech.prepare(user.id,last.key.id):undefined;
       let articleOfferUrl:string|undefined;
       const actions=chatActions(chat,chatJid,last.source === "microphone" ? undefined : last.key);

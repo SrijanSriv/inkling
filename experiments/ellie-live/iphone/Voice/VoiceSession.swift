@@ -622,7 +622,7 @@ final class VoiceSession: ObservableObject {
             defer { filler.cancel() }
             guard let settings = self?.settings else { return }
             do {
-                Diag.log("asking (\(words.count) characters)")
+                Diag.log("asking \(requestId) (\(words.count) characters)")
                 // The reply is spoken as it streams in: each finished sentence goes to the voice at once.
                 var buffer = "", caption: UUID?
                 let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history) { [weak self] delta in
@@ -642,7 +642,7 @@ final class VoiceSession: ObservableObject {
                 }
                 guard let self, !Task.isCancelled else { return }
                 self.recorder?.event("ellie", reply, ms: Date().timeIntervalSince(asked) * 1000)
-                Diag.log("reply after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
+                Diag.log("reply \(requestId) after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
                 self.pendingText = ""
                 if let i = self.captions.firstIndex(where: { $0.id == caption }) { self.captions[i].text = reply }
                 else { self.captions.append(Caption(fromEllie: true, text: reply)) }

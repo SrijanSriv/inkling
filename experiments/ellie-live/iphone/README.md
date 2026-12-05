@@ -40,4 +40,5 @@ Fixes waiting for the next install go in the list below, so they ship together w
 
 ### Waiting for the next install
 
-- (none yet)
+- diag.log names the turn's requestId on "asking" and "reply", the same id the Pi logs as "live turn timing"
+  (`src/live-turns.ts`), so phone and Pi times join per turn.
