@@ -60,6 +60,24 @@ Two rounds on srijan's 12 turns from the call plus 14 general questions. Round 2
    started out loud with exactly: '…'. Write only the words that come next. Do not repeat or contradict them."
 6. **Recovery**: if the reply starts with the opener anyway, the phone drops the repeated words before speaking.
 
+## Changes after the 15:40 call (2026-12-05)
+
+The 15:40 call (12 turns) showed two faults, measured on the recording:
+
+1. Silence after an opener: 1.1 to 3.3 s on turns without a ready draft, 0.5 and 0.95 s with one. Gemini's answer
+   comes 2 to 4 s after the end of speech, and the old openers lasted 0.3 to 1.5 s. A pause after half a sentence
+   sounds like a stall.
+2. Writing only "what comes next" bent the answers: "I feel like I'm sorry, I misunderstood", "Okay, so what I'm
+   hearing is my bad", "Thinking about it, Euler's number is actually larger… wait, that's not right".
+
+srijan's design, built in #24 and the phone build after 75e79bd:
+
+- Gemini starts its reply with the opener's exact words, and the Pi cuts them off (`afterOpener`). On the Pi, 6 of 6
+  test replies started with the opener and read as one sentence; "which is bigger" came out right.
+- An opener is a thinking start ("Hmm,", "Ooh, okay,") and a frame, said as one phrase at Kokoro speed 0.8: 1.4 to
+  2.8 s on the Mac (12 openers), all transcribed word for word by whisper. Starts and frames share no word.
+- Complaints and corrections ("I said", "do it again", "are you waiting") get no opener.
+
 ## Open questions
 
 - Whether the carrier cut sounds better than a phrase synthesized on its own: needs a listen on the phone.

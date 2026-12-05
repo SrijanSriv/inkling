@@ -66,11 +66,8 @@ final class VoiceModels: ObservableObject {
             for kind in missing {
                 let text = Openers.pick(kind)
                 // Said inside a longer sentence, then cut out, so it sounds unfinished rather than final.
-                do {
-                    let r = try await tts.synthesizeDetailed(text: text + Openers.carrier, voice: Self.voice)
-                    openers[kind] = (text, Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations,
-                                                       words: text.split(separator: " ").count, space: 16))
-                } catch { Diag.log("opener for \(kind.rawValue) failed: \(error)") }
+                do { openers[kind] = (text, try await Self.opener(text, tts)) }
+                catch { Diag.log("opener for \(kind.rawValue) failed: \(error)") }
             }
             Diag.log("openers ready: \(openers.count) of \(Openers.Kind.allCases.count), \(Int(Date().timeIntervalSince(began) * 1000)) ms")
             for kind in missingSaved {
@@ -82,6 +79,13 @@ final class VoiceModels: ObservableObject {
         }
     }
     static let voice = "af_heart"
+
+    /// An opener's audio: said inside a longer sentence, slower than the answer, then cut out, so it sounds unfinished
+    /// and thoughtful rather than final.
+    static func opener(_ text: String, _ tts: KokoroAneManager) async throws -> [Float] {
+        let r = try await tts.synthesizeDetailed(text: text + Openers.carrier, voice: voice, speed: Openers.speed)
+        return Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16)
+    }
     enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
     struct Step: Identifiable { let id: String; var title: String; var state: StepState }
     /// The setup checklist the screens show until everything is ready.
@@ -262,6 +266,7 @@ final class VoiceSession: ObservableObject {
     private var heardBeforeCut: String?  // what the person heard of the last reply before cutting in, sent once
     private var awaitingFirstAudio: Date?     // end of the person's speech, until the reply's first audio plays
     private var awaitingAnswer: Date?        // end of the person's speech, until the answer's own first audio (not the opener)
+    private var openerMaking: Task<Void, Never>?  // an opener being made on the spot; the answer plays after it
     private var answerOpener: String?       // the opener of the turn being answered, which is not the answer's first audio
     private var draftNote = ""                // what happened to this turn's draft, for the logs
     private var started = Date()
@@ -642,6 +647,8 @@ final class VoiceSession: ObservableObject {
     }
 
     private func stopSpeaking() {
+        openerMaking?.cancel()
+        openerMaking = nil
         speech?.cancel()
         sentencesIn?.finish()
         sentencesIn = nil
@@ -726,17 +733,24 @@ final class VoiceSession: ObservableObject {
         var opener = kind.flatMap { VoiceModels.shared.takeOpener($0) }
         // None ready (still being made, or making failed): pick one now and let the voice say it. That takes a few
         // hundred milliseconds, and the answer queues behind it.
-        let spokenNow = opener == nil ? kind.map { Openers.pick($0) } : nil
+        let spokenNow = opener == nil ? kind.map { k in draft?.opener ?? Openers.pick(k) } : nil
         if let t = spokenNow { opener = (t, []) }
         let backchannel = lfm == nil && opener == nil ? Backchannel.pick(for: words, using: &rng) : nil
         var openerCaption: UUID?
-        openerSaid = spokenNow == nil ? opener?.text : nil
+        openerSaid = opener?.text
+        answerOpener = opener?.text  // before the opener plays, so the logs tell it from the answer
+        draftNote = (turnCount % 2 == 1) ? "draft on, none fired" : "draft off"
         if let t = spokenNow {
             Diag.log("opener (\(kind!.rawValue), made now) for the turn ending \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms ago")
             let c = Caption(fromEllie: true, text: t)
             openerCaption = c.id
             captions.append(c)
-            speakStreamed(t)
+            openerMaking = Task { [weak self] in
+                guard let tts = await VoiceModels.shared.voice(), let samples = try? await VoiceModels.opener(t, tts) else { return }
+                guard let self, !Task.isCancelled else { return }
+                self.play(samples, text: t)
+                self.openerMaking = nil
+            }
         } else if let opener {
             Diag.log("opener (\(kind!.rawValue), \(opener.text.split(separator: " ").count) words) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             let c = Caption(fromEllie: true, text: opener.text)
@@ -747,11 +761,9 @@ final class VoiceSession: ObservableObject {
             Diag.log("backchannel \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             play(s)
         }
-        answerOpener = opener?.text
         // A draft started while they finished goes with the turn when it was made from the same words, opener and
         // interruption note; the Pi checks its own context too. Case and punctuation from the recognizer don't count.
         var askText = words, draftId: String?
-        draftNote = (turnCount % 2 == 1) ? "draft on, none fired" : "draft off"
         if let d = draft {
             draft = nil
             if Self.plain(d.words) == Self.plain(words), d.opener == opener?.text, d.heard == heard {
@@ -891,8 +903,8 @@ final class VoiceSession: ObservableObject {
         guard SavedReplies.kind(of: words) == nil else { return }
         // The opener the turn will use must be known now: a draft is only reused for the same opener.
         let kind = Openers.kind(of: words)
-        let opener = kind.flatMap { VoiceModels.shared.openers[$0]?.text }
-        if kind != nil, opener == nil { Diag.log("draft off: no opener ready"); return }
+        // None ready: pick it now, and the turn says the same one (made on the spot).
+        let opener = kind.map { VoiceModels.shared.openers[$0]?.text ?? Openers.pick($0) }
         let id = "draft-\(Int(started.timeIntervalSince1970))-\(turn)"
         let heard = heardBeforeCut, settings = settings, fired = Date()
         Self.requestTimes.append(fired)
@@ -1009,14 +1021,16 @@ final class VoiceSession: ObservableObject {
         sentencesIn = cont
         phase = .speaking
         // An opener that already finished playing counts as heard; one still playing is added when it ends.
-        heard = opener.map { o in scheduled.contains { $0.text == o } ? [] : [o] } ?? []
+        heard = opener.map { o in scheduled.contains { $0.text == o } || openerMaking != nil ? [] : [o] } ?? []
         speakingCaption = captions.last(where: { $0.fromEllie })?.id
         speech = Task { [weak self] in
             // The voice may still be loading on the first turn.
             guard let tts = await VoiceModels.shared.voice() else { return }
+            let opening = self?.openerMaking
             for await sentence in stream {
                 guard !Task.isCancelled else { return }
                 guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) else { continue }
+                await opening?.value  // an opener made on the spot goes first
                 guard let self, !Task.isCancelled else { return }
                 self.play(r.samples, text: sentence)
             }

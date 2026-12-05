@@ -1,9 +1,10 @@
 import Foundation
 
 /// The first words of a reply, said the moment the person stops, while Ellie's answer is still being written. The
-/// backend is told what was said and writes only what comes next (docs/ellie-live/openers.md). People do this too:
-/// a stock phrase while the thought forms. Each kind of turn has its own dozen or so, and one does not come back for
-/// eight turns.
+/// backend is told to start its reply with the same words, and the Pi cuts them off (docs/ellie-live/openers.md).
+/// People do this too: a thinking sound and a stock phrase, said slowly while the thought forms. An opener is a start
+/// ("Hmm,") and a frame ("if I remember right,") said as one phrase, slower than the answer, so it fills about 1.5 to
+/// 2.5 s instead of 1. A frame does not come back for eight turns.
 enum Openers {
     enum Kind: String, CaseIterable { case fact, yesNo, opinion, sharing }
 
@@ -16,7 +17,9 @@ enum Openers {
         func has(_ p: String) -> Bool { w.range(of: p, options: .regularExpression) != nil }
         if n < 4 || has(#"\b(gonna|going to|to|and|the|a|but|so|because|like|um|uh)$"#) { return nil }
         if has(#"^(hi|hello|hey|yo|good (morning|evening|night|afternoon)|thanks|thank you|bye|okay bye)\b|how are you|how's it going"#) { return nil }
-        if has(#"you (didn't|don't|did not|missed|just|keep|never)|interrupt|^(no|wait|stop|sorry)\b|listen to me"#) { return nil }
+        // Complaints and corrections: in the 15:40 call, sharing openers on them bent the answer ("Okay, so what I'm
+        // hearing is my bad", "I feel like I'm sorry").
+        if has(#"you (didn't|don't|did not|missed|just|keep|never|gotta|have to|need to)|interrupt|^(no|nope|wait|stop|sorry|actually|dude|bro)\b|listen to me|\bi (said|meant|asked)\b|(do|say) (it|that) again|are you (waiting|listening|there|okay)|can you hear|why (are|did|do) you|that's (wrong|not right|not what)|not what i"#) { return nil }
         if has(#"\b(remind|reminder|my (calendar|schedule|email|emails|inbox|mail|list|lists|tasks|day|week)|weather|forecast|send|text|message|call|set an? |add .* to|am i (free|busy)|news|search|look up)\b"#) { return nil }
         if has(#"^(should i|do you think|what do you think|what would you|what should|which (is|one|would)|would you|is it worth|how do you feel)"#) { return .opinion }
         if has(#"^(what|who|whom|whose|where|when|why|how|which|tell me|explain|can you (tell|explain)|do you know (what|who|where|when|why|how|which))\b"#) { return .fact }
@@ -24,25 +27,33 @@ enum Openers {
         return .sharing
     }
 
-    // Spoken-English openers: srijan's own ("honestly, I think", "I think what I'd do is", "so yeah"), common
-    // discourse markers, and what a person says while recalling or deciding. No separate "hmm," or "okay," before
-    // them: srijan heard that as an opener before the opener. The plain ones ("so basically") are few, so the obvious
-    // ones come up rarely.
+    /// Thinking sounds that start an opener, said in the same breath as its frame (srijan heard a separate "yeah"
+    /// before an opener as a gap: they are one phrase now).
+    static let starts: [Kind: [String]] = [
+        .fact: ["Hmm,", "Hmm, okay,", "Ooh, okay,", "Hmm, let me think,", "Okay, hmm,"],
+        .yesNo: ["Hmm,", "Hmm, well,", "Ooh,", "Okay, hmm,", "Hmm, let me think,"],
+        .opinion: ["Hmm,", "Ooh, that's a good one,", "Hmm, okay,", "Well, hmm,", "Ooh, okay,"],
+        .sharing: ["Oh,", "Ah,", "Oh, okay,", "Hmm,", "Ahh, okay,"],
+    ]
+
+    // Spoken-English frames: srijan's own ("honestly, I think", "I think what I'd do is", "so yeah"), common
+    // discourse markers, and what a person says while recalling or deciding. The plain ones ("so basically") are few,
+    // so the obvious ones come up rarely.
     static let frames: [Kind: [String]] = [
         .fact: ["If I remember right,", "Funnily enough,", "The way I understand it,", "So last I checked,",
                 "I actually read about this once,", "From what I've read,", "So the thing is,", "I think it's roughly that",
                 "The quick version is", "This one's kind of neat,", "As far as I know,", "So basically,",
-                "Off the top of my head,", "If I've got this right,", "Okay so the short answer is"],
+                "Off the top of my head,", "If I've got this right,", "the short answer is"],
         .yesNo: ["I want to say", "I'm fairly sure", "My gut says", "Honestly, I'd say", "Last I heard,",
                  "If I had to bet, I'd say", "I believe", "I'd lean towards saying", "Off the top of my head,",
                  "As far as I can tell,", "I'm pretty sure", "From what I remember,"],
         .opinion: ["Honestly, what I think is", "If it were me,", "My gut says", "I'd lean towards", "The way I see it,",
                    "I keep coming back to the idea that", "If you're asking me,", "I think what I'd do is",
                    "Honestly, I'd probably say", "My two cents,", "I'd go with", "Personally, I think",
-                   "Okay, so if I were you,", "Thinking about it,"],
+                   "if I were in your shoes,", "Thinking about it,"],
         .sharing: ["So I'm guessing", "I hear you, and", "Honestly, I think", "So yeah,", "I feel like",
-                   "That's kind of", "Okay, so what I'm hearing is", "I was just thinking", "You know, I think",
-                   "Fair enough, and", "Oh, so", "Ah, okay, so", "Hmm, so I guess", "Right, so"],
+                   "That's kind of", "what I'm hearing is", "I was just thinking", "You know, I think",
+                   "Fair enough, and", "so you're saying", "that sounds like", "so I guess", "right, so"],
     ]
 
     /// Frames used in the last few turns, so none comes back soon.
@@ -53,8 +64,15 @@ enum Openers {
         let frame = (fresh.isEmpty ? frames[kind]! : fresh).randomElement()!
         recent.append(frame)
         if recent.count > 8 { recent.removeFirst() }
-        return frame
+        // A start that shares no word with the frame: "Okay, so" before "Okay so the short answer is" doubles.
+        let words = { (s: String) in Set(s.lowercased().split { !$0.isLetter && $0 != "'" }) }
+        let fits = starts[kind]!.filter { words($0).isDisjoint(with: words(frame)) }
+        let joined = frame.hasPrefix("I ") || frame.hasPrefix("I'") ? frame : frame.prefix(1).lowercased() + frame.dropFirst()
+        return (fits.randomElement() ?? "Hmm,") + " " + joined
     }
+
+    /// Openers are said slower than the answer (Kokoro speed 1.0), so they sound like someone thinking aloud.
+    static let speed: Float = 0.8
 
     /// The words a carrier adds after the opener, so Kokoro says the opener mid-sentence (rising, unfinished) rather
     /// than as a finished sentence; they are cut off again.

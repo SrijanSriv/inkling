@@ -92,6 +92,11 @@ sentences, drafts and saved turns (#23). Fixes waiting for the next install go i
   gets a ready reply at once, and "what time is it" and "what's the date" come from the phone's clock. The Pi
   records the turn without a model call (#23) (75e79bd).
 
+- Openers (after the 15:40 call): a thinking start and a frame in one phrase ("Hmm, okay, the way I understand
+  it,"), said at speed 0.8 so they last about 1.5 to 2.8 s; Gemini starts its reply with them and the Pi cuts them
+  off (#24). Complaints and corrections get no opener. A draft picks its opener up front, so it no longer needs one
+  ready. The "answer audio" log no longer counts the opener.
+
 ### Waiting for the next install
 
 - (none yet)
