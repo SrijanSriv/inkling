@@ -11,13 +11,13 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `8f341b7`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
+The installed build is commit `5aa8e8d`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21). Fixes waiting for the next install go in the list below.
 
-### In the installed build (8f341b7)
+### In the installed build (5aa8e8d)
 
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
@@ -72,10 +72,12 @@ gemini-3.1-flash-lite for voice turns (#18), and a second model request when the
   louder, while whisper heard every one (71556b0).
 
 - Openers (`Openers.swift`, docs/ellie-live/openers.md): when a turn ends, Ellie says the first words of her answer
-  at once ("Hmm, if I remember right,"), picked for the kind of turn (fact, yes/no, opinion, sharing) and built
-  from a start plus a frame; the Pi writes only what comes next (#22). Greetings, thanks, fragments, complaints and
+  at once ("Hmm, if I remember right,"), picked for the kind of turn (fact, yes/no, opinion, sharing), about 55
+  phrases, none repeated within 8 turns, with no "hmm,"/"okay," before them (srijan: an opener before the opener); the Pi writes only what comes next (#22). Greetings, thanks, fragments, complaints and
   tool requests get the plain "yeah"/"hmm" instead. Each opener is cut out of a longer sentence so it sounds
-  unfinished (8f341b7).
+  unfinished; one not ready yet is made on the spot (5aa8e8d). Note: the 8f341b7 install failed
+  without notice (`devicectl` printed an error and still launched the old build); check for "openers ready" in
+  `diag.log` after an install.
 
 ### Waiting for the next install
 
