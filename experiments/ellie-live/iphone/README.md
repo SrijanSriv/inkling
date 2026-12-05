@@ -11,14 +11,26 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `0b74c97`, installed 2026-12-05 at srijan's request (before it, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `08024da`, installed 2026-12-06 at srijan's request (before it, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), a slow draft racing the turn's own request (#26), and no model fillers in voice app replies (#27). Fixes waiting for the next install go in the list below.
 
-### In the installed build (0b74c97)
+### In the installed build (08024da)
+
+- Openers are gone (srijan, 2026-12-06: "Oh okay sounds very weird. No one says like that", replace it with "a dragged
+  out okay"). A turn that gets a real answer (`Openers.kind`) starts with one drawn-out "Okaaay," (speed 0.45, 0.82 s),
+  then the answer as Gemini writes it; nothing is sent to the Pi as an opener, so Gemini no longer restates the person.
+  Other turns get "yeah" to a statement and nothing to a question. If no answer has started 3 s after the turn ended,
+  "let me think"; at 8 s one of "one sec", "let me see", "hang on". The hums ("hmm", "umm", "uhhh", "sooo") and the
+  1.6x stretch are gone: Kokoro said them as noise. Short phrases are cut out of the middle of "And ... the thing is":
+  at the start of Kokoro's audio a lone "okay" got a stray vowel in front ("Um, okay", "I'm okay" in Whisper), cut
+  from the middle it was "Okay" in 24 of 24 tries. Fillers cached in `fillers-v7-af_heart`. Clips:
+  `results/okay-and-waits-2026-12-06.m4a` (local).
+
+### Earlier, in 0b74c97
 
 - After the 17:54 call ("went really bad"): Gemini wrote its own "Hmm... okay," (copied from openers in history),
   and the phone said the lone "Hmm..." as noise ("Ah, shoot", "Huh?"). The Pi now tells the model not to add
