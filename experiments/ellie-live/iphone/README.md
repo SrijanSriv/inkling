@@ -11,13 +11,13 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `bed93cf`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
+The installed build is commit `6cbb99d`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
-gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), and streamed tool status plus interruption context (#20). Fixes waiting for the next install go in the list below.
+gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21). Fixes waiting for the next install go in the list below.
 
-### In the installed build (bed93cf)
+### In the installed build (6cbb99d)
 
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
@@ -51,6 +51,13 @@ gemini-3.1-flash-lite for voice turns (#18), and a second model request when the
 - While Ellie's tools run, the app speaks her status line ("Checking your calendar."), from the Pi (#20).
 - After a barge-in, the next request carries what the person heard of the cut-off reply (`heard`), so Ellie knows
   she was stopped.
+
+- A paused barge-in no longer resumes while the person is still talking: it waits for 0.6 s of quiet, and about
+  0.8 s of voice while paused confirms the barge-in without words (6cbb99d).
+- The moment a turn ends, Ellie says "yeah", "yes" or "right" to a statement and "hmm" or "umm" to a question,
+  as srijan asked; the thinking sound then waits 1.8 s (6cbb99d).
+- Sentences over 70 characters are spoken clause by clause at their commas, so the voice starts sooner and has no
+  gap after a short first sentence (6cbb99d).
 
 ### Waiting for the next install
 
