@@ -5,7 +5,7 @@ import Foundation
 //   conversation.m4a  both voices on one timeline (the person's microphone, and Ellie as she was played)
 //   transcript.json   who said what, when, and how long Ellie took
 // While it runs, the two voices go to separate raw files; finish() mixes them and deletes the raw files.
-// Audio is kept only with "Keep audio for debugging" on (off by default); otherwise only the transcript is saved.
+// Audio is kept only with "Keep audio for debugging" on (the default); otherwise only the transcript is saved.
 
 struct SavedEvent: Codable { let at: Double; let who: String; let text: String; let replyMs: Double? }
 struct SavedConversation: Codable { let started: Date; var ended: Date?; var events: [SavedEvent]; var seconds: Double? }

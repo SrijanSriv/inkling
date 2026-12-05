@@ -43,7 +43,7 @@ final class Settings: ObservableObject {
     @Published var voice: String { didSet { defaults.set(voice, forKey: "voice") } }
     /// Who writes the fact notes (kept for comparing writers; nothing reads them yet): "apple", "lfm" or "off".
     @Published var notes: String { didSet { defaults.set(notes, forKey: "notes") } }
-    /// Raw audio of each conversation, for debugging. Off by default: only transcripts are kept.
+    /// Raw audio of each conversation, for debugging. On by default; off keeps only transcripts.
     @Published var keepAudio: Bool { didSet { defaults.set(keepAudio, forKey: "keepAudio") } }
     /// A conversation ends by itself after this many minutes with nobody speaking (0: never).
     @Published var silenceMinutes: Int { didSet { defaults.set(silenceMinutes, forKey: "silenceMinutes") } }
@@ -57,7 +57,7 @@ final class Settings: ObservableObject {
         asrLocale = defaults.string(forKey: "asrLocale") ?? "en-US"
         voice = defaults.string(forKey: "voice") ?? "kokoro"
         notes = defaults.string(forKey: "notes") ?? "apple"
-        keepAudio = defaults.object(forKey: "keepAudio") as? Bool ?? false
+        keepAudio = defaults.object(forKey: "keepAudio") as? Bool ?? true
         silenceMinutes = defaults.object(forKey: "silenceMinutes") as? Int ?? 3
         importDroppedSecret()
     }

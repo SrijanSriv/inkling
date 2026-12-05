@@ -30,7 +30,7 @@ Fixes waiting for the next install go in the list below, so they ship together w
 - Fact notes after each turn (writer: Apple's on-device model by default, LFM, or off), in a file with complete data
   protection, deleted when the conversation ends. Nothing reads them yet.
 - Apple speech recognition: English (US) or English (India).
-- "Keep audio for debugging" (off by default: only transcript.json is saved), and the conversation ends after N
+- "Keep audio for debugging" (on by default; off saves only transcript.json), and the conversation ends after N
   minutes of silence (3 by default, 0 for never).
 - diag.log per turn: the voice engine, whether LFM or Kokoro said the result, LFM first audio, note writer ms and
   notes length.
