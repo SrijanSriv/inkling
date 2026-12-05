@@ -13,6 +13,8 @@ protocol Transcriber: AnyObject, Sendable {
     func partial() async -> String
     /// Start a fresh turn.
     func reset() async
+    /// The final words for the audio fed so far, waiting at most `seconds` for an engine that lags. Call reset() next.
+    func finish(seconds: Double) async -> String
 }
 
 enum AsrEngine: String, CaseIterable {
@@ -29,6 +31,7 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
     func process(_ samples: [Float]) async { _ = try? await asr.process(audioBuffer: pcm16k(samples)) }
     func partial() async -> String { await asr.getPartialTranscript() }
     func reset() async { await asr.reset() }
+    func finish(seconds: Double) async -> String { await partial() }
 }
 
 /// Apple's on-device recognizer. One analyzer session per turn: reset ends it and starts another, so no words carry
@@ -100,6 +103,23 @@ final class AppleTranscriber: Transcriber, @unchecked Sendable {
 
     func partial() async -> String {
         lock.withLock { (settled + volatile).trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Apple's words arrive seconds late on the phone (first words 2.7 to 3.3 s after speech began, 2026-12-05), so a
+    /// short turn used to end with no words and was dropped. Finalizing asks for the words of all audio fed so far.
+    func finish(seconds: Double) async -> String {
+        let (a, cont, task) = lock.withLock { (analyzer, input, results) }
+        cont?.finish()
+        let done = Task { try? await a?.finalizeAndFinishThroughEndOfInput(); _ = await task?.result }
+        let timer = Task { try? await Task.sleep(for: .seconds(seconds)) }
+        await withTaskGroup(of: Void.self) { g in
+            g.addTask { await done.value }
+            g.addTask { await timer.value }
+            await g.next()
+            g.cancelAll()
+        }
+        timer.cancel()
+        return await partial()
     }
 
     func reset() async {

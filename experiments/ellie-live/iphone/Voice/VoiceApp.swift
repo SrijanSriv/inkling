@@ -393,7 +393,7 @@ struct SettingsView: View {
                 Section {
                     Picker("Voice", selection: $settings.voice) {
                         Text("Kokoro + fillers").tag("kokoro")
-                        Text("LFM").tag("lfm")
+                        Text("LFM (experimental)").tag("lfm")
                     }
                     .onChange(of: settings.voice) { VoiceModels.shared.warmUp() }
                     if settings.voice == "lfm" {
@@ -407,7 +407,7 @@ struct SettingsView: View {
                     Text("Voice")
                 } footer: {
                     Text(settings.voice == "lfm"
-                         ? "LFM says Ellie's or Gemini's short answers; long answers, failures and thinking sounds stay with Kokoro. First use downloads about 1.1 GB. Notes of what you said (for testing) stay on this phone and are deleted when the conversation ends."
+                         ? "Experimental: in real conversations LFM often said something other than Ellie's answer. LFM says Ellie's or Gemini's short answers; long answers, failures and thinking sounds stay with Kokoro. First use downloads about 1.1 GB. Notes of what you said (for testing) stay on this phone and are deleted when the conversation ends."
                          : "Kokoro reads each answer, with a short thinking sound when the answer is slow.")
                 }
                 Section {

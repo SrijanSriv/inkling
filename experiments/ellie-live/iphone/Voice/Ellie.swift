@@ -55,6 +55,9 @@ final class Settings: ObservableObject {
         mode = defaults.string(forKey: "mode") ?? "ellie"
         asr = defaults.string(forKey: "asr") ?? "parakeet"
         asrLocale = defaults.string(forKey: "asrLocale") ?? "en-US"
+        // LFM misrelayed most answers in real conversations (docs/ellie-live/phone-2026-12-05.md) and made the reply wait
+        // for the whole answer, so this build moves everyone back to Kokoro once. LFM stays as an experimental choice.
+        if defaults.string(forKey: "voiceReset") != "2026-12-05" { defaults.set("kokoro", forKey: "voice"); defaults.set("2026-12-05", forKey: "voiceReset") }
         voice = defaults.string(forKey: "voice") ?? "kokoro"
         notes = defaults.string(forKey: "notes") ?? "apple"
         keepAudio = defaults.object(forKey: "keepAudio") as? Bool ?? true

@@ -11,13 +11,13 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `4571821`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
+The installed build is commit `NEWSHA`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
-gemini-3.1-flash-lite for voice turns (#18). Fixes waiting for the next install go in the list below.
+gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19). Fixes waiting for the next install go in the list below.
 
-### In the installed build (4571821)
+### In the installed build (NEWSHA)
 
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
@@ -42,6 +42,10 @@ gemini-3.1-flash-lite for voice turns (#18). Fixes waiting for the next install 
 - With Apple speech recognition, words count as stale after 5 s instead of 1.5 s, and a barge-in waits 4 s for
   words instead of 1.5 s (findings 4 and 5 in `docs/ellie-live/phone-2026-12-05.md`). Values set from those
   conversations, not measured.
+
+- With Apple speech recognition, a turn that had speech asks Apple for its final words (up to 2 s) instead of being
+  dropped: in the 12:19 conversation Apple gave no words for 3 of 5 turns, and they were thrown away.
+- The voice goes back to Kokoro once (LFM misrelayed most answers); LFM stays in Settings, marked experimental.
 
 ### Waiting for the next install
 

@@ -503,6 +503,13 @@ final class VoiceSession: ObservableObject {
                             chunk.removeAll(keepingCapacity: true)
                             text = await asr.partial()
                         }
+                        // Apple's words lag: ask for its final words rather than drop a turn that had speech.
+                        if apple, let began = speechBegan, self.lastVoiced.timeIntervalSince(began) >= 0.4 {
+                            let waited = Date()
+                            let final = await asr.finish(seconds: 2)
+                            Diag.log("asr apple: final \(final.count) characters (partial \(text.count)) after \(Int(Date().timeIntervalSince(waited) * 1000)) ms")
+                            if final.count >= text.count { text = final }
+                        }
                         let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
                         let silence = Int(Date().timeIntervalSince(self.lastVoiced) * 1000)
                         if text != lastText { textChanged = Date() }
