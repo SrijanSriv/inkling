@@ -126,7 +126,7 @@ export function liveDraft(id: string | undefined): Draft | undefined {
  * of an interrupted reply). Drafts and turns build it the same way, so a draft's words match its turn's. */
 function spoken(text: string, opener: string, heard: string | undefined): string {
   const body = opener
-    ? `(You already began your spoken reply out loud with: "${opener}". Reply with only the words that come next, so the two read as one natural reply; do not repeat or contradict them.) ${text.trim()}`
+    ? `(You already began your spoken reply out loud with: "${opener}". Start your reply with exactly those words and carry on from them, so the whole reply reads as one natural sentence that fits what they said; never contradict them. The words already said are cut off before your reply is spoken.) ${text.trim()}`
     : text.trim();
   return heard !== undefined
     ? `(They interrupted your last spoken reply${heard ? `; they heard only: "${heard.replaceAll('"', "'")}"` : " before you said anything"}. Stop and answer what they say now.) ${body}`
@@ -209,7 +209,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     }
     const { requestId } = body;
     // The frontend may already have said the first words of the reply (an opener, so the person hears something at
-    // once): the model writes only what comes next, and a repeated opener is cut off its reply.
+    // once): the model starts its reply with the same words, so the rest follows on from them, and they are cut off.
     const opener = typeof body.opener === "string" ? body.opener.replace(/[()"\n]/g, "").trim().slice(0, 120) : "";
     const text = typeof body.text === "string" && opener ? spoken(body.text, opener, undefined) : body.text;
     if (typeof requestId !== "string" || !/^[\w@.:-]{1,120}$/.test(requestId) || typeof text !== "string" || !text.trim() || text.length > 4000) {
