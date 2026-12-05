@@ -1,3 +1,7 @@
+/** A model's time as the local wall time it meant: "2026-12-07T00:00:00Z" or "…T00:00:00.000" becomes "2026-12-07T00:00".
+ * Some models (gemini-3.1-flash-lite) add seconds and a "Z" even when the schema asks for local "YYYY-MM-DDTHH:MM". */
+export const wallTime = (s: string) => s.match(/^\d{4}-\d\d-\d\d(T\d\d:\d\d)?/)?.[0] ?? s;
+
 /** "2026-09-27T19:00" (or "2026-09-27") as wall-clock time in a time zone → the matching instant. */
 export function zonedToUtc(local: string, timeZone: string): Date {
   const wall = new Date(`${local.length === 10 ? `${local}T00:00` : local}:00Z`);
