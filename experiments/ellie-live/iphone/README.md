@@ -11,14 +11,14 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `544a82c`, installed 2026-12-06 at srijan's request (before it, `08024da`, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `2aeb8c3`, installed 2026-12-06 at srijan's request (before it, `544a82c`, `08024da`, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), a slow draft racing the turn's own request (#26), and no model fillers in voice app replies (#27). Fixes waiting for the next install go in the list below.
 
-### Built, waiting for an install (1b6fafc, 1fe10d2, 23e8b9d, e6d0cdb)
+### In the installed build (2aeb8c3)
 
 - "No", "stop", "wait", "hold on" and a few more end a barge-in at once while a voice is still going, even when
   Ellie just said the same word (it used to count as her echo and wait 1.5 s). `startsWithStop` in `Bench/Turn.swift`,
@@ -32,7 +32,7 @@ sentences, drafts and saved turns (#23), openers said first (#24), draft wait an
 - Every timing line in diag.log carries the turn's requestId; `../timing/join.py diag.log live-timing.jsonl` joins
   them with the Pi's stages.
 
-### In the installed build (544a82c)
+### Earlier, in 544a82c
 
 - Answers start with a hum, hums 2 and 3 in turn, picked by srijan by ear from
   `results/starter-choices-2026-12-06.m4a` (local) after "the okay was still weird" (20:41 call) and the stretched
