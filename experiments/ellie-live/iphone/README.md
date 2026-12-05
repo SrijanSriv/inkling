@@ -11,13 +11,13 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `daa2e0a` ("Keep debugging audio on by default"), installed 2026-12-05 at srijan's
-request. It includes a800d5e and f3ec940. Defaults: Parakeet, Kokoro + fillers, Apple notes, keep audio on. LFM runs
-only if srijan picks it in Settings, which starts its 1.1 GB download. Streamed direct mode still needs the matching
-`src/live-turns.ts` on the Pi (srijan's yes to merge and deploy); until then the phone falls back to whole replies.
-Fixes waiting for the next install go in the list below, so they ship together when srijan asks.
+The installed build is commit `4571821`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
+this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
+Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
+download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
+gemini-3.1-flash-lite for voice turns (#18). Fixes waiting for the next install go in the list below.
 
-### In the installed build (daa2e0a)
+### In the installed build (4571821)
 
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
@@ -37,11 +37,12 @@ Fixes waiting for the next install go in the list below, so they ship together w
 - diag.log per turn: the voice engine, whether LFM or Kokoro said the result, LFM first audio, note writer ms and
   notes length.
 - Notes prompt asks for third-person notes ("The user's dog is called Miso"). Nothing reads the notes yet.
-
-### Waiting for the next install
-
 - diag.log names the turn's requestId on "asking" and "reply", the same id the Pi logs as "live turn timing"
   (`src/live-turns.ts`), so phone and Pi times join per turn.
 - With Apple speech recognition, words count as stale after 5 s instead of 1.5 s, and a barge-in waits 4 s for
   words instead of 1.5 s (findings 4 and 5 in `docs/ellie-live/phone-2026-12-05.md`). Values set from those
-  conversations, not measured. Built on the Mac.
+  conversations, not measured.
+
+### Waiting for the next install
+
+- (none yet)
