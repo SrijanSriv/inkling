@@ -194,14 +194,21 @@ final class VoiceModels: ObservableObject {
         // Fillers are the same audio every run: synthesize once, then read them from disk.
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-v7-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for f in [Ack.okay] + Backchannel.statement + Bridges.phrases {
+        // The hums are recorded files: srijan picked them by ear (`Ack`), so they are played exactly as heard.
+        for h in Ack.hums {
+            guard let url = Bundle.main.url(forResource: h, withExtension: "f32"), let d = try? Data(contentsOf: url) else {
+                Diag.log("hum \(h) missing from the app"); continue
+            }
+            fillers[h] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        }
+        for f in Backchannel.statement + Bridges.phrases {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
             if let d = try? Data(contentsOf: file), !d.isEmpty {
                 fillers[f] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
             } else {
                 // Said slower than the answer: at normal speed a "hmm" was 0.26 s of sound, "too hurried, too quick"
-                // (srijan). The "okay" is drawn out further: 0.82 s at 0.45.
-                let samples = try await Self.phrase(f, t, speed: f == Ack.okay ? 0.45 : f.contains(" ") ? 0.75 : 0.6)
+                // (srijan).
+                let samples = try await Self.phrase(f, t, speed: f.contains(" ") ? 0.75 : 0.6)
                 fillers[f] = samples
                 try? samples.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: file)
             }
@@ -240,7 +247,7 @@ final class VoiceSession: ObservableObject {
     private var speech: Task<Void, Never>?
     private var recorder: Recorder?
     private let notes = NotesKeeper()
-    /// The "okay" said for the turn being answered: the answer plays after it instead of cutting it off.
+    /// The hum (or waiting phrase) said for the turn being answered: the answer plays after it instead of cutting it off.
     private var openerSaid: String?
     private var rng = SystemRandomNumberGenerator()
     private var pendingText = ""  // words of a turn sent to Ellie, kept so speaking again revises it
@@ -653,7 +660,7 @@ final class VoiceSession: ObservableObject {
         case .thinking:
             request?.cancel()  // the next end of turn sends the earlier words plus the new ones
             if captions.last?.fromEllie == true { captions.removeLast() }  // a reply that had started streaming
-            stopSpeaking()     // the "okay" or a waiting phrase may be playing
+            stopSpeaking()     // a hum or a waiting phrase may be playing
             openerSaid = nil
             phase = .hearing
         default:
@@ -741,14 +748,15 @@ final class VoiceSession: ObservableObject {
             savedReply(kind, words: words, heardBefore: heard, requestId: requestId)
             return
         }
-        // The moment the turn ends (Kokoro voice only): a drawn-out "okay" on a turn that gets a real answer, else
+        // The moment the turn ends (Kokoro voice only): a hum on a turn that gets a real answer, else
         // "yeah" to a statement. A revised turn (they spoke again while she thought) already had its own.
         let kind = lfm == nil && !revising ? Openers.kind(of: words) : nil
-        let ack = kind != nil ? Ack.okay : lfm == nil && !revising ? Backchannel.pick(for: words, using: &rng) : nil
-        openerSaid = kind != nil ? Ack.okay : nil  // the answer waits for the "okay" to finish instead of cutting it off
+        let hum = kind != nil ? Ack.next() : nil
+        let ack = hum ?? (lfm == nil && !revising ? Backchannel.pick(for: words, using: &rng) : nil)
+        openerSaid = hum  // the answer waits for the hum to finish instead of cutting it off
         draftNote = (turnCount % 2 == 1) ? "draft on, none fired" : "draft off"
         if let a = ack, let s = VoiceModels.shared.fillers[a] {
-            Diag.log("\(kind == nil ? "backchannel" : "okay") \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
+            Diag.log("\(kind == nil ? "backchannel" : a) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             play(s)
         }
         if lfm == nil { bridge() }
@@ -840,7 +848,7 @@ final class VoiceSession: ObservableObject {
                 self.pendingText = ""
                 self.captions.append(Caption(fromEllie: true, text: detail.map { "\(message)\n\($0)" } ?? message, failed: true))
                 self.haptic(.heavy)
-                self.openerSaid = nil  // a failure cuts the "okay" off
+                self.openerSaid = nil  // a failure cuts the hum off
                 self.say(message)  // the real failure, in Kokoro's exact words, never LFM's paraphrase
             }
         }
@@ -1014,7 +1022,7 @@ final class VoiceSession: ObservableObject {
         let opener = openerSaid
         openerSaid = nil
         if opener == nil { stopSpeaking() }  // a filler that is still playing gives way to the answer
-        else { speech?.cancel(); sentencesIn?.finish(); sentencesIn = nil }  // the "okay" plays on; the answer follows it
+        else { speech?.cancel(); sentencesIn?.finish(); sentencesIn = nil }  // the hum plays on; the answer follows it
         let (stream, cont) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .unbounded)
         sentencesIn = cont
         phase = .speaking
@@ -1190,14 +1198,19 @@ enum Bridges {
     static let phrases = ["let me think,", "one sec,", "let me see,", "hang on,"]
 }
 
-/// The drawn-out "okay" said the moment a turn ends, on turns that get a real answer. Spelled "Okaaay," and said at
-/// speed 0.45: 0.82 s, heard as "Okay" by Whisper alone and before an answer, and smoother than "Okayyy," (voicing
-/// 0.71 against 0.60 at 0.5).
+/// The hum said the moment a turn ends, on turns that get a real answer: two recorded hums, taken in turn (srijan,
+/// 2026-12-06, picked 2 and 3 from `results/starter-choices-2026-12-06.m4a`). Each is Ellie's own Kokoro voice,
+/// rebuilt as a source-filter hum: one fixed closed-mouth filter from the most nasal frames of her "Hmmm" or "mmm",
+/// a glottal pulse on a 205 -> 210 -> 170 Hz line, 0.85 s. Kokoro's own hums were "hə-m" and short; stretched ones
+/// changed shape 4 to 5 times as much per 10 ms and were heard as "huh, mama, mama". Made by
+/// experiments/ellie-live/iphone/make_hums.py.
 enum Ack {
-    static let okay = "Okaaay,"
+    static let hums = ["hum-2", "hum-3"]
+    @MainActor private static var turn = 0
+    @MainActor static func next() -> String { defer { turn += 1 }; return hums[turn % hums.count] }
 }
 
-/// What Ellie says the moment a turn ends that gets no "okay": "yeah" to a statement, nothing to a question (its "hmm"
+/// What Ellie says the moment a turn ends that gets no hum: "yeah" to a statement, nothing to a question (its "hmm"
 /// came out as noise). The person asked for it so the first sound comes sooner and the call sounds like one.
 enum Backchannel {
     static let statement = ["yeah"]  // "right", cut this short, was heard as "Right?"
