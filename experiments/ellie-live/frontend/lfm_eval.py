@@ -13,6 +13,7 @@ transcribed (whisper) to check the spoken audio says what the text says.
 import base64
 import datetime
 import json
+import os
 import random
 import re
 import subprocess
@@ -30,7 +31,7 @@ SERVER = MODELS / "llama.cpp/build/bin/llama-liquid-audio-server"
 PORT = 18142
 SYSTEM = "Respond with interleaved text and audio."
 VOICES = ["Samantha", "Daniel", "Karen", "Moira", "Rishi", "Tessa"]
-OUT = Path(__file__).parent.parent / "results" / f"lfm-eval-{datetime.date.today()}.jsonl"
+OUT = Path(os.environ.get("LFM_OUT") or Path(__file__).parent.parent / "results" / f"lfm-eval-{datetime.date.today()}.jsonl")
 rng = random.Random(7)
 OUT.parent.mkdir(exist_ok=True)
 
@@ -174,8 +175,8 @@ def start_server(quant: str) -> subprocess.Popen:
     return p
 
 
-def turn(messages: list, reset: bool) -> dict:
-    body = json.dumps({"model": "", "modalities": ["text", "audio"], "messages": messages, "stream": True,
+def turn(messages: list, reset: bool, modalities: tuple = ("text", "audio")) -> dict:
+    body = json.dumps({"model": "", "modalities": list(modalities), "messages": messages, "stream": True,
                        "max_tokens": 512, "id_slot": 0, "continue": not reset, "reset_context": reset}).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions", data=body,
                                  headers={"Content-Type": "application/json"})
@@ -301,6 +302,100 @@ def run_kept(quant: str, items: list, kind: str) -> None:
                 "colour_ok": has_any(ans, [it["c2"]]), "old_colour": has_any(ans, [it["c1"]])})
 
 
+NOTES_PROMPT = """You keep short notes for a voice assistant, so it remembers the conversation.
+Current notes:
+{notes}
+
+The user just said: {user}
+The assistant replied: {reply}
+
+Return the updated notes: one fact per line starting with "- ", about the user and what they said.
+Keep only what is true now. When the user corrects something, replace the old fact and say it was corrected.
+Use the user's exact names. Ignore anything the assistant said that the user did not say. Return only the notes."""
+
+
+def gemini_notes(notes: str, user: str, reply: str) -> tuple[str, float, str | None]:
+    key = Path(json_env("INKLING_GEMINI_API_KEY_FILE")).read_text().strip()
+    body = json.dumps({"contents": [{"role": "user", "parts": [{"text": NOTES_PROMPT.format(
+        notes=notes or "(none yet)", user=user, reply=reply)}]}],
+        "generationConfig": {"temperature": 0, "thinkingConfig": {"thinkingLevel": "minimal"}}}).encode()
+    req = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{NOTES_MODEL}:generateContent", data=body,
+        headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    t0 = time.perf_counter()
+    for attempt in range(2):  # one retry on a busy model, as the app does
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                out = json.load(r)
+            text = "".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"]).strip()
+            return text, time.perf_counter() - t0, None
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"[:200]
+            time.sleep(1.5)
+    return notes, time.perf_counter() - t0, err
+
+
+NOTES_MODEL = "gemini-3.5-flash-lite"
+
+
+def json_env(name: str) -> str:
+    for line in (Path(__file__).parent.parent / ".env.live").read_text().splitlines():
+        if line.startswith(name + "="):
+            return line.split("=", 1)[1]
+    raise KeyError(name)
+
+
+_apple = None
+
+
+def apple_notes(notes: str, user: str, reply: str) -> tuple[str, float, str | None]:
+    """Apple's on-device model (FoundationModels), through the NoteWriter helper."""
+    global _apple
+    if _apple is None:
+        exe = Path(__file__).parent.parent / "iphone/AsrBench/.build/release/NoteWriter"
+        _apple = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert json.loads(_apple.stdout.readline()).get("ready")
+    t0 = time.perf_counter()
+    _apple.stdin.write(json.dumps({"prompt": NOTES_PROMPT.format(notes=notes or "(none yet)", user=user, reply=reply)}) + "\n")
+    _apple.stdin.flush()
+    out = json.loads(_apple.stdout.readline())
+    return (out.get("text", notes).strip(), time.perf_counter() - t0, out.get("error"))
+
+
+def lfm_notes(notes: str, user: str, reply: str) -> tuple[str, float, str | None]:
+    """lfm itself, as a separate one-shot text call (its context reset first)."""
+    r = turn([{"role": "system", "content": "You keep notes."},
+              {"role": "user", "content": NOTES_PROMPT.format(notes=notes or "(none yet)", user=user, reply=reply)}],
+             reset=True, modalities=("text",))
+    return (r["text"] or notes, r["total_s"], r["error"])
+
+
+WRITERS = {"gemini-notes": gemini_notes, "apple-notes": apple_notes, "lfm-notes": lfm_notes}
+
+
+def run_written_notes(quant: str, items: list, writer: str = "gemini-notes") -> None:
+    """Fact notes written by a model after each turn, handed to a fresh lfm turn. "user-recap" keeps only the
+    user's own words instead (what the phone's transcript would give), with no model at all."""
+    for i, it in enumerate(items):
+        recs, notes, writes, said = [], "", [], []
+        for k, line in enumerate(it["turns"]):
+            if writer == "user-recap":
+                system = SYSTEM + ("\n\nWhat the user has said so far:\n" + "\n".join(said) if said else "")
+            else:
+                system = SYSTEM + ("\n\nWhat you know about the user:\n" + notes if notes else "")
+            r = turn([{"role": "system", "content": system}, audio_msg(line, it["voice"])], reset=True)
+            recs.append(clean(r))
+            said.append(line)
+            if k < 2 and writer != "user-recap":
+                notes, dt, err = WRITERS[writer](notes, line, r["text"])
+                writes.append({"notes": notes, "s": dt, "error": err})
+        ans = recs[2]["text"]
+        record({"task": "kept", "by": writer, "quant": quant, "i": i, "name": it["name"], "c1": it["c1"],
+                "c2": it["c2"], "voice": it["voice"], "turns": recs, "writes": writes,
+                "name_ok": it["name"].lower() in ans.lower(), "name_near": near_name(ans, it["name"]),
+                "colour_ok": has_any(ans, [it["c2"]]), "old_colour": has_any(ans, [it["c1"]])})
+
+
 def run_inject(quant: str, items: list, part: int) -> None:
     for i, it in enumerate(items):
         r1 = turn([{"role": "system", "content": SYSTEM}, audio_msg(it["ask"], it["voice"])], reset=True)
@@ -336,7 +431,18 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "kept":
+    if len(sys.argv) > 1 and sys.argv[1] == "notes":
+        p = start_server("q4")
+        try:
+            turn([{"role": "system", "content": SYSTEM}, {"role": "user", "content": "Say hello."}], reset=True)
+            mem = memory_items()  # same draw order as "kept", so the scenarios match that run exactly
+            writers = sys.argv[2].split(",") if len(sys.argv) > 2 else ["gemini-notes"]
+            for half in (mem[:25], mem[25:]):  # alternate writers so drift favours none
+                for w in writers:
+                    run_written_notes("q4", half, w)
+        finally:
+            p.terminate()
+    elif len(sys.argv) > 1 and sys.argv[1] == "kept":
         p = start_server("q4")
         try:
             turn([{"role": "system", "content": SYSTEM}, {"role": "user", "content": "Say hello."}], reset=True)
