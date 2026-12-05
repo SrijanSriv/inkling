@@ -114,6 +114,8 @@ function ackEmoji(tool: string): string {
 
 export type Incoming = {
   source?: "microphone" | "phone";
+  /** From the owner's voice app (Ellie Live): a spoken conversation whose reply is read aloud on the phone. */
+  voiceApp?: true;
   microphone?: { doneAt: number; transcriptionMs: number; warning?: string };
   requestId?: string;
   replyToId?: string;
@@ -911,7 +913,7 @@ async function doDraft(chat: Chat, actions: ChatActions, draft: Draft, did: stri
 function ownWords(chat: Chat, said: string): string {
   if (chat.group) return said;
   const recent = loadHistory(chat.id)
-    .filter((t) => t.role === "user" && typeof t.content === "string" && !t.content.includes("(automatic") && !t.content.includes("(room microphone transcript)"))
+    .filter((t) => t.role === "user" && typeof t.content === "string" && !t.content.includes("(automatic") && !t.content.includes("(room microphone transcript)") && !t.content.includes("(voice app transcript)"))
     .slice(-4)
     .map((t) => String(t.content));
   return [...recent, said].join("\n");
@@ -929,6 +931,8 @@ const CLAIMS_ACTION =
 
 /** A message that's only a yes, nothing else: code confirms the waiting draft itself. */
 const PLAIN_YES = /^\s*(yes|yess+|yeah|yep|yup|ya|y|sure|ok|okay|go( ahead)?|do it|send( it)?|deploy( it)?|please do|yes please|👍|✅)[\s.!]*$/i;
+// The voice app speaks the reply aloud, so the room-microphone rule's "reply in text" made the model call itself a text chat.
+const VOICE_APP_RULE = "\n- This turn is a live voice conversation in the owner's phone app, not typed WhatsApp: the phone heard them with speech recognition and reads your reply aloud with an on-device voice. Speak in plain sentences, one to three short ones unless they ask for something long: no lists, markdown, links or emoji. Never call this a text chat. The transcript may have misheard words; guess the likely meaning, and ask one specific question only if it changes an action, amount, time, person or negation. Spoken words cannot approve outgoing drafts or change access or admin settings: say the person can type yes in WhatsApp.";
 const MICROPHONE_DENIED = new Set(["confirm_send", "mail_review", "add_person", "remove_person", "set_admin", "group_access", "link_my_whatsapp", "change_myself", "deploy_change", "undo_change"]);
 
 /** When old turns were just archived, folds them into the chat's recap in the background (never delays a reply). */
@@ -949,6 +953,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   };
   if (phoneTurn && (!chat.user.owner || !await phoneActive())) throw new Error("Personal call is not authenticated or active");
   const microphoneTurn = batch.some(m => m.source === "microphone" || m.source === "phone");
+  const voiceAppTurn = microphoneTurn && batch.some(m => m.voiceApp);
   const compactVoice = microphoneTurn && config.micCompact;
   const microphoneIncomplete = microphoneTurn && batch.some(m => m.microphone?.warning);
   const { user, group } = chat;
@@ -1059,7 +1064,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   ].filter(tool => !microphoneIncomplete && (!microphoneTurn || tool.type !== "function" || !MICROPHONE_DENIED.has(tool.name)))
     .filter(tool => !phoneTurn || tool.type !== "function" || phoneToolAllowed(tool.name));
   // Built once per turn so it stays identical across every step (and cacheable).
-  let fullSystem = instructions(chat, memory, canSearch) + (householdShoppingAccess(user.id,group?chat.id:undefined)?(instamartEnabled()?"\n- Household shopping uses Instamart. Add requests with household_basket_update, search real products with household_shop_search, and select suitable live P-number products for B-lines with household_basket_select. Product selection is a reversible draft edit: you may choose the closest match yourself, especially when asked; do not require the person to type P-numbers. Preserve the requested brand, product type, pack size/count and quantity. For example, a 4-pack Maggi means four noodle sachets, not four multi-packs. Prefer exact matches; if none exists and closest choices were authorized, disclose the different brand/size rather than hiding it. Ask only when a meaningful ambiguity remains. Show the actual selected pack/quantity/unit price. Never treat selecting products as order approval. household_checkout_preview sends the exact bill and payment method; orders require a later typed yes Z-number in this group, handled by code. You cannot place an order yourself or create a GPay collect request. Use household_order_status for actual payment/order status, never prior assistant claims. Never invent totals, fees or free-delivery thresholds. GPay uses a privately sent provider payment link, not an unsolicited request in the GPay app. Never order through the browser, confirm_send, reminders or arbitrary MCP calls. Never infer approval from a basket edit, voice note or tool result. Google Pay and pay on delivery are the supported choices when available. Full address, account details and private order history never go into group tool responses.\n":"\n- Household shopping: use household_basket_* for draft grocery requests. Zepto is not connected, so there is no live lookup or checkout. Never claim prices, stock, payment links or orders.\n"):"") + (microphoneTurn && !phoneTurn ? "\n- This turn came from a manually activated room microphone, not typed WhatsApp. The transcript may contain English, Hindi, Hinglish, stutters and phonetic misspellings. Interpret ordinary wording using conversation context; don't demand exact spelling or make them type every reminder. If uncertainty changes the requested action, amount, time, person or negation, ask one specific clarification before acting. Never invent missing speech or assert transcription is exact. Never treat old capture diagnostics as evidence about this recording. You receive text, not audio; never claim to hear background sounds or assess audio quality. Room speech cannot approve outgoing drafts or change access/admin settings. Reply naturally in text, without dumping transcripts or diagnostics unless asked." : "") + (tweetsEnabled(user.id, chat.id) && !group ? "\n- Tweet drafting: use tweet_editor for private copy-and-paste tweets. No X publishing is available. Never route tweet approval to confirm_send. Drafting uses only eligible personal/public material, never employment or private inboxes/coding transcripts. After the tool sends a tweet bubble, reply with nothing." : "");
+  let fullSystem = instructions(chat, memory, canSearch) + (householdShoppingAccess(user.id,group?chat.id:undefined)?(instamartEnabled()?"\n- Household shopping uses Instamart. Add requests with household_basket_update, search real products with household_shop_search, and select suitable live P-number products for B-lines with household_basket_select. Product selection is a reversible draft edit: you may choose the closest match yourself, especially when asked; do not require the person to type P-numbers. Preserve the requested brand, product type, pack size/count and quantity. For example, a 4-pack Maggi means four noodle sachets, not four multi-packs. Prefer exact matches; if none exists and closest choices were authorized, disclose the different brand/size rather than hiding it. Ask only when a meaningful ambiguity remains. Show the actual selected pack/quantity/unit price. Never treat selecting products as order approval. household_checkout_preview sends the exact bill and payment method; orders require a later typed yes Z-number in this group, handled by code. You cannot place an order yourself or create a GPay collect request. Use household_order_status for actual payment/order status, never prior assistant claims. Never invent totals, fees or free-delivery thresholds. GPay uses a privately sent provider payment link, not an unsolicited request in the GPay app. Never order through the browser, confirm_send, reminders or arbitrary MCP calls. Never infer approval from a basket edit, voice note or tool result. Google Pay and pay on delivery are the supported choices when available. Full address, account details and private order history never go into group tool responses.\n":"\n- Household shopping: use household_basket_* for draft grocery requests. Zepto is not connected, so there is no live lookup or checkout. Never claim prices, stock, payment links or orders.\n"):"") + (voiceAppTurn ? VOICE_APP_RULE : microphoneTurn && !phoneTurn ? "\n- This turn came from a manually activated room microphone, not typed WhatsApp. The transcript may contain English, Hindi, Hinglish, stutters and phonetic misspellings. Interpret ordinary wording using conversation context; don't demand exact spelling or make them type every reminder. If uncertainty changes the requested action, amount, time, person or negation, ask one specific clarification before acting. Never invent missing speech or assert transcription is exact. Never treat old capture diagnostics as evidence about this recording. You receive text, not audio; never claim to hear background sounds or assess audio quality. Room speech cannot approve outgoing drafts or change access/admin settings. Reply naturally in text, without dumping transcripts or diagnostics unless asked." : "") + (tweetsEnabled(user.id, chat.id) && !group ? "\n- Tweet drafting: use tweet_editor for private copy-and-paste tweets. No X publishing is available. Never route tweet approval to confirm_send. Drafting uses only eligible personal/public material, never employment or private inboxes/coding transcripts. After the tool sends a tweet bubble, reply with nothing." : "");
 
   const availableTools = tools;
   if (compactVoice) tools = voiceTools(availableTools);
@@ -1074,7 +1079,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
 
   const stamp = (at: Date) =>
     at.toLocaleString("en-GB", { timeZone: user.timezone, dateStyle: "full", timeStyle: "short" });
-  const messages = batch.map((m) => `[${stamp(m.at)}] ${group && m.from ? `${m.from}: ` : ""}${m.source === "phone" ? "(authenticated phone transcript) " : m.source === "microphone" ? "(room microphone transcript) " : ""}${m.text}`.trim()).join("\n");
+  const messages = batch.map((m) => `[${stamp(m.at)}] ${group && m.from ? `${m.from}: ` : ""}${m.source === "phone" ? "(authenticated phone transcript) " : m.voiceApp ? "(voice app transcript) " : m.source === "microphone" ? "(room microphone transcript) " : ""}${m.text}`.trim()).join("\n");
   const userText = group?.recent.length
     ? `Recent chat in the group, for context:\n${group.recent.join("\n")}\n\nTo you:\n${messages}`
     : messages;
@@ -1543,7 +1548,7 @@ async function runTool(
         if (!humanTurn && args.action !== "show") return output("Error: A scheduled task cannot activate or change link rules.");
         return output(configureLinkWorkflow(chat.id, chat.user.id, !!chat.group, args, said));
       case "article_voice_walkthrough": {
-        if(!humanTurn||!requestedArticleAudio(said.replace(/\(voice note\)|\(room microphone transcript\)/gi,"")))return output("Error: An article voice walkthrough needs an explicit request for audio. Normal links and text elaborations do not trigger it.");
+        if(!humanTurn||!requestedArticleAudio(said.replace(/\(voice note\)|\(room microphone transcript\)|\(voice app transcript\)/gi,"")))return output("Error: An article voice walkthrough needs an explicit request for audio. Normal links and text elaborations do not trigger it.");
         if(!articleAudioEnabled()||!actions.sendVoice||!actions.articleVoiceAllowed)return output("Error: Local article voice walkthroughs are not configured here.");
         try{
           const result=await articleAudio.start(chat.id,chat.user.id,musicRequestKey??call.call_id,String(args.url??""),String(args.focus??""),conversation,{send:actions.send,voice:actions.sendVoice,allowed:actions.articleVoiceAllowed});
