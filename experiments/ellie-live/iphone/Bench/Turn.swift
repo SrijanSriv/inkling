@@ -13,6 +13,15 @@ let hangingWords: Set<String> = [
 /// Complete endings whose last word is otherwise a hanging word ("you", "me").
 let closedEndings: Set<String> = ["thank you", "thanks", "excuse me", "see you", "love you", "help me", "tell me", "with you", "for you", "to me"]
 
+/// Hanging words that also end many finished questions ("how about you", "an example of that", "what can I think
+/// of"). A very confident Smart Turn ends the turn on these after a little more silence; on the others it never does.
+let weakHangingWords: Set<String> = ["you", "me", "that", "of", "is", "was", "are"]
+
+func weaklyHanging(_ transcript: String?) -> Bool {
+    let words = (transcript ?? "").lowercased().split { !($0.isASCII && ($0.isLetter || $0 == "'")) }
+    return words.last.map { weakHangingWords.contains(String($0)) } ?? false
+}
+
 /// nil: no transcript vote. Empty after speech: the recognizer has not caught up, so the sentence counts as open.
 func hanging(_ transcript: String?) -> Bool {
     guard let transcript else { return false }
@@ -27,6 +36,8 @@ struct Rules: Codable {
     var checkAfterMs = 200, recheckEveryMs = 160
     var softProb: Float = 0.5, hardProb: Float = 0.85
     var hardMinSilenceMs = 400, ceilingMs = 1600
+    /// A weak hanging word ("you", "that", "of") ends the turn only this sure, after this much silence.
+    var weakProb: Float = 0.9, weakMinSilenceMs = 600
     /// Background voices keep the voice detector on: when the person's words stop changing for this long the turn
     /// ends anyway. An unchanged sentence ending on a hanging word waits the silence ceiling on top.
     var staleMs = 1500
@@ -76,7 +87,8 @@ struct TurnPolicy {
         if let p = prob {
             nextCheck += r.recheckEveryMs
             let open = hanging(transcript)
-            if p >= r.hardProb && !open && silence >= r.hardMinSilenceMs {
+            let weak = open && weaklyHanging(transcript) && p >= r.weakProb && silence >= r.weakMinSilenceMs
+            if weak || (p >= r.hardProb && !open && silence >= r.hardMinSilenceMs) {
                 phase = .hardEnd
                 return TurnEvent(phase: .hardEnd, silenceMs: silence, reason: String(format: "smart turn %.2f", p))
             }

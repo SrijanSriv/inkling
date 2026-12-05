@@ -30,6 +30,16 @@ HANGING = {
 CLOSED = {"thank you", "thanks", "excuse me", "see you", "love you", "help me", "tell me", "with you", "for you", "to me"}
 
 
+# Hanging words that also end many finished questions ("how about you", "an example of that", "what can I think of").
+# A very confident Smart Turn ends the turn on these after a little more silence; on the others it never does.
+WEAK = {"you", "me", "that", "of", "is", "was", "are"}
+
+
+def weakly_hanging(transcript: str | None) -> bool:
+    words = re.findall(r"[a-z']+", (transcript or "").lower())
+    return bool(words) and words[-1] in WEAK
+
+
 def hanging(transcript: str | None) -> bool:
     """None: no transcript vote. An empty transcript after speech means the recognizer has not caught up (on the
     phone it decoded "Hmm," as nothing or "hm"), so the sentence counts as open."""
@@ -55,6 +65,8 @@ class Rules:
     soft_prob: float = 0.5
     hard_prob: float = 0.85
     hard_min_silence_ms: int = 400  # never commit to speaking before this much silence
+    weak_prob: float = 0.9  # a weak hanging word ("you", "that", "of") ends the turn only this sure,
+    weak_min_silence_ms: int = 600  # and after this much silence
     ceiling_ms: int = 1600
     # Background voices keep the voice detector on. When the person's words stop changing for this long, the turn
     # ends anyway; an unchanged sentence that ends on a hanging word waits longer (the silence ceiling on top).
@@ -117,7 +129,8 @@ class TurnPolicy:
         if prob is not None:
             self.next_check += r.recheck_every_ms
             open_end = hanging(transcript)
-            if prob >= r.hard_prob and not open_end and self.silence >= r.hard_min_silence_ms:
+            weak = open_end and weakly_hanging(transcript) and prob >= r.weak_prob and self.silence >= r.weak_min_silence_ms
+            if weak or (prob >= r.hard_prob and not open_end and self.silence >= r.hard_min_silence_ms):
                 self.phase = Phase.HARD_END
                 return Event(Phase.HARD_END, self.silence, f"smart turn {prob:.2f}")
             if prob >= r.soft_prob and self.phase is not Phase.SOFT_END:

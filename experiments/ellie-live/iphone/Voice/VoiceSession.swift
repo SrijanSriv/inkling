@@ -453,6 +453,7 @@ final class VoiceSession: ObservableObject {
             let rules = Rules(softProb: 0.3, staleMs: apple ? 5000 : 3000)
             let bargeInWait: TimeInterval = apple ? 4 : 1.5
             var policy = TurnPolicy(rules)
+            var bestProb: Float = 0  // Smart Turn's highest score in this turn's pauses, logged at its end
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
             var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
             var tail: [Float] = [], wasSpeaking = false, tentative: Date?, echoLogged = false
@@ -587,7 +588,8 @@ final class VoiceSession: ObservableObject {
                     let prob = policy.wantsCheck && !speech ? try? st.probability(ring[...]) : nil
                     let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
                     let event = policy.frame(speech: speech, ms: 32, prob: prob, transcript: text)
-                    if let e = event, e.phase == .softEnd, !hanging(text), !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if let p = prob { bestProb = max(bestProb, p) }
+                    if let e = event, e.phase == .softEnd, !hanging(text) || weaklyHanging(text), !text.trimmingCharacters(in: .whitespaces).isEmpty {
                         self.startDraft(words, why: "\(e.reason), \(e.silenceMs) ms of silence")
                     }
                     if let e = event, e.phase == .listening, e.reason.hasPrefix("resumed, soft") { self.dropDraft("they kept talking") }
@@ -612,7 +614,8 @@ final class VoiceSession: ObservableObject {
                         speechBegan = nil
                         firstWordsLogged = false
                         lastText = ""
-                        Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters")
+                        Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters; smart turn best \(String(format: "%.2f", bestProb))\(hanging(text) ? ", hanging word" : "")")
+                        bestProb = 0
                         self.endReason = e.reason.hasPrefix("smart turn") ? "smart turn" : e.reason
                         // Words while she thinks or speaks that never counted as the person talking (personSpoke
                         // moves the phase to hearing) are her own voice through the speaker: in the 16:13 call her
@@ -856,6 +859,7 @@ final class VoiceSession: ObservableObject {
                 let f = said == nil ? Bridges.phrases[0] : Bridges.phrases.dropFirst().filter { $0 != said }.randomElement()!
                 guard let s = VoiceModels.shared.fillers[f] else { return }
                 Diag.log("waiting phrase after \(Int(Date().timeIntervalSince(self.lastVoiced) * 1000)) ms (\(f))")
+                self.openerSaid = f  // the answer waits for it to finish: cut off, it was half a word (20:41 call)
                 self.play(s)
                 said = f
             }
@@ -1019,9 +1023,12 @@ final class VoiceSession: ObservableObject {
         speech = Task { [weak self] in
             // The voice may still be loading on the first turn.
             guard let tts = await VoiceModels.shared.voice() else { return }
+            var first = true
             for await sentence in stream {
                 guard !Task.isCancelled else { return }
+                let made = Date()
                 guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) else { continue }
+                if first { first = false; Diag.log("voice: first piece made in \(Int(Date().timeIntervalSince(made) * 1000)) ms (\(sentence.count) characters)") }
                 let samples = r.samples
                 guard let self, !Task.isCancelled else { return }
                 self.play(samples, text: sentence)

@@ -67,3 +67,14 @@ def test_complete_endings_close_the_sentence():
         assert not hanging(done), done
     for open_ in ["can you tell me about", "tell me about", "I was talking to you about", "thank you for"]:
         assert hanging(open_), open_
+
+
+def test_weak_hanging_word_yields_to_a_confident_smart_turn():
+    # 20:41 and earlier calls: "how about you", "example of that", "can think of" waited 1.6 s with Smart Turn at 0.95+.
+    ev = drive(TurnPolicy(Rules(ceiling_ms=1600)), [(True, None, "")] * 5 + [(False, 0.95, "how about you")] * 60)
+    hard = [e for e in ev if e.phase is Phase.HARD_END][0]
+    assert hard.reason.startswith("smart turn") and 600 <= hard.silence_ms < 800
+    unsure = drive(TurnPolicy(Rules(ceiling_ms=1600)), [(True, None, "")] * 5 + [(False, 0.8, "how about you")] * 60)
+    assert [e for e in unsure if e.phase is Phase.HARD_END][0].reason == "silence ceiling"
+    strong = drive(TurnPolicy(Rules(ceiling_ms=1600)), [(True, None, "")] * 5 + [(False, 0.99, "a table for")] * 60)
+    assert [e for e in strong if e.phase is Phase.HARD_END][0].reason == "silence ceiling"
