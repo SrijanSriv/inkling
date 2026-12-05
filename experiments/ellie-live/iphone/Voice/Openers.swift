@@ -78,9 +78,10 @@ enum Openers {
         return (start ?? "Hmm,") + " " + joined
     }
 
-    /// Openers are said slower than the answer (Kokoro speed 1.0), so they sound like someone thinking aloud; the
-    /// answer's first sentence carries on from them at 0.9 (`VoiceModels.continuation`).
-    static let speed: Float = 0.8
+    /// Openers are said slower than the answer (Kokoro speed 1.0), with the first thinking sound drawn out
+    /// (`ponder`), so they sound like someone thinking aloud; the answer's first sentence carries on from them at 0.85
+    /// (`VoiceModels.continuation`). srijan, 17:24 call: "the opener should be even slower than the rest of the answer".
+    static let speed: Float = 0.7
 
     /// The words a carrier adds after the opener, so Kokoro says the opener mid-sentence (rising, unfinished) rather
     /// than as a finished sentence; they are cut off again.
@@ -103,5 +104,74 @@ enum Openers {
         let fade = min(out.count, rate * fadeMs / 1000)
         for i in 0..<fade { out[out.count - fade + i] *= Float(fade - i) / Float(fade) }
         return out
+    }
+}
+
+extension Openers {
+    /// A thinking sound drawn out: the opener's first word ("Hmm", "Oh", "Um") stretched without changing its pitch,
+    /// then one short beat before the rest, like "hmmm... okay". srijan, 17:24 call: "your hums should be a little
+    /// longer", "it should be hmmm, okay, so that it feels like you're pondering". Only the first word: pauses at
+    /// every comma were "very choppy".
+    /// A plain "Hmm" stretched is clean; Kokoro's "Hmmm" was rough (17:24 call: "some of the openers sound a bit
+    /// coarse"; voicing 0.59 against 0.87 for the stretched "Hmm").
+    nonisolated static let thinkingSounds: Set<String> = ["hmm", "oh", "ah", "um", "umm", "well"]
+
+    nonisolated static func ponder(_ samples: [Float], ids: [Int32], durations: [Int32], firstWord: String, space: Int32 = 16,
+                                   stretch: Double = 1.6, beatMs: Int = 160, rate: Int = 24_000) -> [Float] {
+        guard thinkingSounds.contains(firstWord.lowercased().trimmingCharacters(in: .punctuationCharacters)) else { return samples }
+        let total = durations.reduce(0) { $0 + Int($1) }
+        guard total > 0, ids.count == durations.count else { return samples }
+        let perFrame = Double(samples.count) / Double(total)
+        // The first word runs from the first voiced sample to the first space token (a comma before it counts in).
+        var frames = 0
+        for (id, d) in zip(ids, durations) { if id == space { break }; frames += Int(d) }
+        let end = min(samples.count, Int(Double(frames) * perFrame))
+        let start = samples[..<end].firstIndex { abs($0) > 0.01 } ?? 0
+        guard end - start > rate / 20 else { return samples }
+        let word = wsola(Array(samples[start..<end]), stretch: stretch)
+        var rest = Array(samples[end...])
+        let fade = min(rate / 100, rest.count)
+        for i in 0..<fade { rest[i] *= Float(i) / Float(fade) }
+        let beat = [Float](repeating: 0, count: rate * beatMs / 1000)
+        return Array(samples[..<start]) + word + beat + rest
+    }
+
+    /// Time stretch that keeps pitch (WSOLA): 50 ms Hann frames every 12.5 ms, each taken where it best continues the last.
+    nonisolated static func wsola(_ x: [Float], stretch: Double) -> [Float] {
+        let n = 1200, hop = 300, search = 300
+        guard x.count > n + search * 2 else { return x }
+        let outCount = Int(Double(x.count) * stretch)
+        var out = [Float](repeating: 0, count: outCount + n), norm = [Float](repeating: 0, count: outCount + n)
+        let win = (0..<n).map { 0.5 - 0.5 * cos(2 * Float.pi * Float($0) / Float(n)) }
+        var prev = 0
+        var o = 0
+        while o + n < outCount {
+            let target = Int(Double(o) / stretch)
+            var best = min(max(0, target), x.count - n)
+            if o > 0 {
+                // The natural continuation of the previous frame, matched against candidates near the target.
+                let nat = prev + hop
+                if nat + n <= x.count {
+                    var bestScore = -Float.infinity
+                    for c in max(0, target - search)...min(x.count - n, target + search) {
+                        var s: Float = 0
+                        var k = 0
+                        while k < n { s += x[c + k] * x[nat + k]; k += 4 }
+                        if s > bestScore { bestScore = s; best = c }
+                    }
+                }
+            }
+            for k in 0..<n { out[o + k] += x[best + k] * win[k]; norm[o + k] += win[k] }
+            prev = best
+            o += hop
+        }
+        for i in 0..<out.count where norm[i] > 0.1 { out[i] /= norm[i] }
+        // Fade the very ends so the stretched word joins cleanly.
+        let f = 240
+        for i in 0..<min(f, out.count) { out[i] *= Float(i) / Float(f) }
+        let used = min(outCount, out.count)
+        var y = Array(out[..<used])
+        for i in 0..<min(f, y.count) { y[y.count - 1 - i] *= Float(i) / Float(f) }
+        return y
     }
 }

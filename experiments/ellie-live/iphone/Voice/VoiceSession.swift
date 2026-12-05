@@ -80,18 +80,14 @@ final class VoiceModels: ObservableObject {
     }
     static let voice = "af_heart"
 
-    /// The words as said: "Hmmm" is longer and more like a hum than "Hmm" (the text keeps "Hmm").
-    nonisolated static func spoken(_ text: String) -> String {
-        text.replacingOccurrences(of: #"\b([Hh])mm\b"#, with: "$1mmm", options: .regularExpression)
-    }
-
     /// An opener's audio, said inside a longer sentence (so it sounds unfinished) and slower than the answer, with
     /// Kokoro's own commas, cut at the end of its last word. srijan, 2026-12-05: phrase by phrase sounded "like you're
     /// having an aneurysm", silence put in at commas "very choppy", and no commas at all "blazing fast" next to the
     /// answer. Leading silence is kept to 30 ms so it starts at once.
     static func opener(_ text: String, _ tts: KokoroAneManager, speed: Float = Openers.speed) async throws -> [Float] {
-        let r = try await tts.synthesizeDetailed(text: spoken(text) + Openers.carrier, voice: voice, speed: speed)
-        let cut = Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16, padMs: 0, fadeMs: 25)
+        let r = try await tts.synthesizeDetailed(text: text + Openers.carrier, voice: voice, speed: speed)
+        var cut = Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16, padMs: 0, fadeMs: 25)
+        if let first = text.split(separator: " ").first { cut = Openers.ponder(cut, ids: r.inputIds, durations: r.predictedDurations, firstWord: String(first)) }
         let first = cut.firstIndex { abs($0) > 0.01 } ?? 0
         let last = (cut.lastIndex { abs($0) > 0.01 } ?? cut.count - 1) + 1
         return Array(cut[max(0, first - 720)..<min(cut.count, last + 480)])
@@ -102,7 +98,7 @@ final class VoiceModels: ObservableObject {
     /// opener's words cut off the front. Starts at the space after the opener: Kokoro's own gap, with no leading
     /// silence. In the 17:01 call the answer restarted "in normal tone" after the opener (srijan).
     static func continuation(of opener: String, _ sentence: String, _ tts: KokoroAneManager) async throws -> [Float] {
-        let r = try await tts.synthesizeDetailed(text: spoken(opener) + " " + sentence, voice: voice, speed: 0.9)
+        let r = try await tts.synthesizeDetailed(text: opener + " " + sentence, voice: voice, speed: 0.85)
         let total = r.predictedDurations.reduce(0) { $0 + Int($1) }
         guard total > 0, r.inputIds.count == r.predictedDurations.count else { return r.samples }
         let perFrame = Double(r.samples.count) / Double(total)
@@ -232,7 +228,7 @@ final class VoiceModels: ObservableObject {
         let t = KokoroAneManager(version: .v3)
         try await t.initialize(preloadVoices: [Self.voice])
         // Fillers are the same audio every run: synthesize once, then read them from disk.
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-v5-\(Self.voice)")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-v6-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for f in FillerPicker.fillers + Backchannel.all + Bridges.all {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
@@ -241,7 +237,7 @@ final class VoiceModels: ObservableObject {
             } else {
                 // Said slowly and unfinished, like the openers: at normal speed a "hmm" was 0.26 s of sound, "too
                 // hurried, too quick" (srijan). The trailing-off shape (Trail.swift) sounded "like you're coughing".
-                let samples = try await Self.opener(f, t, speed: f.split(separator: " ").count == 1 ? 0.5 : 0.7)
+                let samples = try await Self.opener(f, t, speed: f.split(separator: " ").count == 1 ? 0.6 : 0.7)  // hums are also drawn out by `ponder`
                 fillers[f] = samples
                 try? samples.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: file)
             }
