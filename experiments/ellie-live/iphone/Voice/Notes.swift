@@ -8,7 +8,8 @@ import FoundationModels
 // handed in fresh each turn it got 42 of 50. The notes stay on this phone, in a file with complete data protection,
 // and are deleted when the conversation ends.
 
-/// The prompt the four-way comparison used (NOTES_PROMPT in experiments/ellie-live/frontend/lfm_eval.py).
+/// NOTES_PROMPT from experiments/ellie-live/frontend/lfm_eval.py, plus a third-person rule: Apple's notes came out as
+/// "Your dog is called Miso", and LFM then answered as the user (22 of 50, against 42 of 50 for third-person notes).
 let notesPrompt = """
 You keep short notes for a voice assistant, so it remembers the conversation.
 Current notes:
@@ -18,6 +19,7 @@ The user just said: {user}
 The assistant replied: {reply}
 
 Return the updated notes: one fact per line starting with "- ", about the user and what they said.
+Write in the third person about "the user", for example "- The user's dog is called Miso", never "you" or "my".
 Keep only what is true now. When the user corrects something, replace the old fact and say it was corrected.
 Use the user's exact names. Ignore anything the assistant said that the user did not say. Return only the notes.
 """

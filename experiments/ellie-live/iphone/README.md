@@ -36,6 +36,7 @@ Fixes waiting for the next install go in the list below, so they ship together w
   minutes of silence (3 by default, 0 for never).
 - diag.log per turn: the voice engine, whether LFM or Kokoro said the result, LFM first audio, note writer ms and
   notes length.
+- Notes prompt asks for third-person notes ("The user's dog is called Miso"). Nothing reads the notes yet.
 
 ### Waiting for the next install
 
