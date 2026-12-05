@@ -161,7 +161,7 @@ final class VoiceModels: ObservableObject {
         // Fillers are the same audio every run: synthesize once, then read them from disk.
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for f in FillerPicker.fillers {
+        for f in FillerPicker.fillers + Backchannel.all {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
             if let d = try? Data(contentsOf: file), !d.isEmpty {
                 fillers[f] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
@@ -389,6 +389,8 @@ final class VoiceSession: ObservableObject {
             // words last changed.
             let engine = VoiceModels.shared.asrEngine?.rawValue ?? "?"
             var speechBegan: Date?, firstWordsLogged = false, lastText = "", textChanged = Date()
+            // While paused on a possible barge-in: when a voice was last heard, and how many voiced frames.
+            var pausedVoiceAt = Date(), pausedVoiced = 0
             for await samples in input {
                 guard let self else { return }
                 pending += samples
@@ -419,6 +421,7 @@ final class VoiceSession: ObservableObject {
                             // while she is paused, so the recognizer hears just the room.
                             ring += audio
                             chunk += audio
+                            if speech { pausedVoiceAt = Date(); pausedVoiced += 1 }
                             if chunk.count >= 2560 {
                                 await asr.process(chunk)
                                 chunk.removeAll(keepingCapacity: true)
@@ -430,8 +433,16 @@ final class VoiceSession: ObservableObject {
                                 wasSpeaking = false
                                 self.personSpoke()
                                 if speech { self.lastVoiced = Date() }
-                            } else if Date().timeIntervalSince(since) > bargeInWait {
-                                Diag.log("barge-in dropped: no words; resuming")
+                            } else if Date().timeIntervalSince(since) > bargeInWait, pausedVoiced >= 25 {
+                                // About 0.8 s of voice while she is paused (her echo is gone): a person is talking
+                                // and the recognizer is behind. Resuming would talk over them.
+                                Diag.log("barge-in confirmed by voice (\(pausedVoiced) frames) after \(Int(Date().timeIntervalSince(since) * 1000)) ms")
+                                tentative = nil
+                                wasSpeaking = false
+                                self.personSpoke()
+                                self.lastVoiced = pausedVoiceAt
+                            } else if Date().timeIntervalSince(since) > bargeInWait, Date().timeIntervalSince(pausedVoiceAt) > 0.6 {
+                                Diag.log("barge-in dropped: no words, \(pausedVoiced) voiced frames; resuming")
                                 tentative = nil
                                 self.player.play()
                                 await asr.reset()
@@ -452,6 +463,8 @@ final class VoiceSession: ObservableObject {
                             // from the last ~320 ms that won the barge-in, nothing from before it.
                             self.player.pause()
                             tentative = Date()
+                            pausedVoiceAt = Date()
+                            pausedVoiced = 0
                             policy = TurnPolicy(rules)
                             await asr.reset()
                             text = ""
@@ -629,10 +642,16 @@ final class VoiceSession: ObservableObject {
         let lfm = settings.voice == "lfm" ? VoiceModels.shared.lfm : nil
         let heard = heardBeforeCut
         heardBeforeCut = nil
+        // A short "yeah" to a statement, "hmm" to a question, the moment the turn ends (Kokoro voice only).
+        let backchannel = lfm == nil ? Backchannel.pick(for: words, using: &rng) : nil
+        if let b = backchannel, let s = VoiceModels.shared.fillers[b] {
+            Diag.log("backchannel \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
+            play(s)
+        }
         request = Task { [weak self] in
             // A thinking sound only if the answer is slow, and not every time (Kokoro voice only).
             let filler = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(300))
+                try? await Task.sleep(for: .milliseconds(backchannel == nil ? 300 : 1800))
                 guard let self, !Task.isCancelled, self.phase == .thinking else { return }
                 if let f = self.picker.pick(answerReadyMs: nil, using: &self.rng), let s = VoiceModels.shared.fillers[f] { self.play(s) }
             }
@@ -759,7 +778,7 @@ final class VoiceSession: ObservableObject {
     /// Adds a sentence to the reply being spoken, starting to speak if this is its first.
     private func speakStreamed(_ sentence: String) {
         if sentencesIn == nil { startSpeaking() }
-        for s in Self.sentences(Self.speakable(sentence)) { sentencesIn?.yield(s) }
+        for s in Self.sentences(Self.speakable(sentence)) { for c in Self.clauses(s) { sentencesIn?.yield(c) } }
     }
 
     private func startSpeaking() {
@@ -854,6 +873,18 @@ final class VoiceSession: ObservableObject {
             .replacingOccurrences(of: #"[*_`#>]"#, with: "", options: .regularExpression)
     }
 
+    /// A long sentence split at its commas, so the voice starts on the first clause while it makes the rest.
+    nonisolated static func clauses(_ sentence: String) -> [String] {
+        guard sentence.count > 70 else { return [sentence] }
+        var out: [String] = [], rest = Substring(sentence)
+        while rest.count > 70, let r = rest.dropFirst(20).range(of: #"[,;:] "#, options: .regularExpression), rest[r.upperBound...].count >= 20 {
+            out.append(String(rest[..<r.upperBound]).trimmingCharacters(in: .whitespaces))
+            rest = rest[r.upperBound...]
+        }
+        out.append(String(rest))
+        return out
+    }
+
     nonisolated static func sentences(_ text: String) -> [String] {
         var out: [String] = []
         text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { s, _, _, _ in
@@ -892,5 +923,22 @@ enum Diag {
                 buffers = 0; frames = 0; converted = 0; failed = 0; peak = 0; last = Date()
             }
         }
+    }
+}
+
+/// What Ellie says the moment a turn ends: "yeah" to a statement, "hmm" to a question. The person asked for it so the
+/// first sound comes sooner and the call sounds like one.
+enum Backchannel {
+    static let statement = ["yeah", "yes", "right"], question = ["hmm", "umm"]
+    static let all = statement + question.filter { !FillerPicker.fillers.contains($0) }
+    nonisolated static func isQuestion(_ words: String) -> Bool {
+        let t = words.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t.hasSuffix("?") { return true }
+        let first = t.split(whereSeparator: { !$0.isLetter && $0 != "'" }).first.map(String.init) ?? ""
+        return ["what", "what's", "who", "who's", "where", "where's", "when", "why", "how", "how's", "which", "is", "are", "am",
+                "do", "does", "did", "can", "could", "would", "will", "should", "shall", "may", "have", "has", "was", "were"].contains(first)
+    }
+    static func pick<G: RandomNumberGenerator>(for words: String, using rng: inout G) -> String? {
+        (isQuestion(words) ? question : statement).randomElement(using: &rng)
     }
 }
