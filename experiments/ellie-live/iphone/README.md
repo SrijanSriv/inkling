@@ -44,7 +44,8 @@ gemini-3.1-flash-lite for voice turns (#18), and a second model request when the
   conversations, not measured.
 
 - With Apple speech recognition, a turn that had speech asks Apple for its final words (up to 2 s) instead of being
-  dropped: in the 12:19 conversation Apple gave no words for 3 of 5 turns, and they were thrown away.
+  dropped: in the 12:19 conversation Apple gave no words for 3 of 5 turns, and they were thrown away. The wait ends
+  as soon as a final result settles the words (it used to wait the whole 2 s, on every turn).
 - The voice goes back to Kokoro once (LFM misrelayed most answers); LFM stays in Settings, marked experimental.
 
 ### Waiting for the next install

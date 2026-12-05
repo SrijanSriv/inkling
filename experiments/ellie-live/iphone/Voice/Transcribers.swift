@@ -41,7 +41,7 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
 final class AppleTranscriber: Transcriber, @unchecked Sendable {
     private let locale: Locale
     private let lock = NSLock()
-    private var settled = "", volatile = ""
+    private var settled = "", volatile = "", finals = 0
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var results: Task<Void, Never>?
@@ -75,7 +75,7 @@ final class AppleTranscriber: Transcriber, @unchecked Sendable {
                     guard let self else { return }
                     let t = String(r.text.characters)
                     self.lock.withLock {
-                        if r.isFinal { self.settled = (self.settled + t); self.volatile = "" } else { self.volatile = t }
+                        if r.isFinal { self.settled = (self.settled + t); self.volatile = ""; self.finals += 1 } else { self.volatile = t }
                     }
                 }
             } catch {}
@@ -108,17 +108,16 @@ final class AppleTranscriber: Transcriber, @unchecked Sendable {
     /// Apple's words arrive seconds late on the phone (first words 2.7 to 3.3 s after speech began, 2026-12-05), so a
     /// short turn used to end with no words and was dropped. Finalizing asks for the words of all audio fed so far.
     func finish(seconds: Double) async -> String {
-        let (a, cont, task) = lock.withLock { (analyzer, input, results) }
+        // Returns as soon as a final result has settled every guess. Waiting for the analyzer itself to finish took
+        // the whole limit every time (2 s on each of 10 turns, 2026-12-05), though the final words had arrived.
+        let (a, cont, before) = lock.withLock { (analyzer, input, finals) }
         cont?.finish()
-        let done = Task { try? await a?.finalizeAndFinishThroughEndOfInput(); _ = await task?.result }
-        let timer = Task { try? await Task.sleep(for: .seconds(seconds)) }
-        await withTaskGroup(of: Void.self) { g in
-            g.addTask { await done.value }
-            g.addTask { await timer.value }
-            await g.next()
-            g.cancelAll()
+        Task { try? await a?.finalizeAndFinishThroughEndOfInput() }
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if lock.withLock({ finals > before && volatile.isEmpty }) { break }
+            try? await Task.sleep(for: .milliseconds(30))
         }
-        timer.cancel()
         return await partial()
     }
 
