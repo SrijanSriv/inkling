@@ -36,6 +36,10 @@ export const config = {
   liveHost: process.env.INKLING_LIVE_HOST ?? "127.0.0.1",
   livePort: Number(process.env.INKLING_LIVE_PORT ?? 8792),
   liveTimeoutMs: Number(process.env.INKLING_LIVE_TIMEOUT_MS ?? 120_000),
+  /** The model for the voice app's turns only (direct and ellie mode); WhatsApp keeps INKLING_MODEL. */
+  liveModel: process.env.INKLING_LIVE_MODEL || undefined,
+  /** Voice-app turns only: send a second identical model request when the first is silent this long (0 = never). */
+  liveHedgeMs: Number(process.env.INKLING_LIVE_HEDGE_MS ?? 0),
   whisperSecret: process.env.INKLING_WHISPER_SECRET || undefined,
   micSource: process.env.INKLING_MIC_SOURCE || undefined,
   micWarmInput: process.env.INKLING_MIC_WARM_INPUT === "true",
@@ -95,6 +99,8 @@ export const config = {
   // General coding jobs run on a separate laptop worker. Owner's private chat only.
   codingUrl: (process.env.INKLING_CODING_URL ?? "").replace(/\/$/, "") || undefined,
   codingSecret: process.env.INKLING_CODING_SECRET || undefined,
+  callingEnabled: process.env.INKLING_CALLING_ENABLED === "true",
+  callingSocket: process.env.INKLING_CALLING_SOCKET || undefined,
   // Household shopping is separate from personal inboxes and is off until explicitly configured.
   shoppingProvider: process.env.INKLING_SHOPPING_PROVIDER === "instamart" ? "instamart" : undefined,
   zeptoEnabled: process.env.INKLING_ZEPTO_ENABLED === "true",

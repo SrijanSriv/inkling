@@ -100,7 +100,7 @@ async function findEmail(accounts: Account[], name: string): Promise<string> {
     }
   }
   const found = [...seen].sort((x, y) => y[1].count - x[1].count).slice(0, 5);
-  if (!found.length) return `No email address found for "${who}" in their Gmail. Ask them for it.`;
+  if (!found.length) return `No email address found for "${who}" in their Gmail. This searches existing correspondence only, not the public internet.`;
   return found.map(([email, e]) => `- ${e.name || "(no name)"} <${email}> (in ${e.count} email${e.count > 1 ? "s" : ""})`).join("\n");
 }
 

@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { log } from "./log.js";
 import { claudeResponses } from "./claude.js";
 import { geminiResponses } from "./gemini.js";
 import { config } from "./config.js";
@@ -58,6 +59,56 @@ export function responses(): Responses {
         finalResponse: () => stream.finalResponse(),
       };
     },
+  };
+}
+
+/**
+ * A second identical request when the first has sent nothing after `hedgeMs`; whichever sends something first
+ * wins and the other is cancelled. Hosted models have long tails (3.1 Flash-Lite: 0.7 to 3.6 s to first words on the
+ * Pi), and a voice turn waits on the tail. Only the winner's events reach the listeners, and tool calls run only
+ * after finalResponse, so the cancelled request never acts. A failure before the hedge starts is not retried.
+ */
+export function hedgedStream(start: (signal: AbortSignal) => ResponseStream, hedgeMs: number, outer?: AbortSignal): ResponseStream {
+  type ItemListener = Parameters<ResponseStream["on"]>[1];
+  type TextListener = Parameters<NonNullable<ResponseStream["onText"]>>[0];
+  const items: ItemListener[] = [], texts: TextListener[] = [];
+  let pending: Promise<OpenAI.Responses.Response> | undefined;
+  const run = () => new Promise<OpenAI.Responses.Response>((resolve, reject) => {
+    let winner: number | undefined, failed = 0, firstError: unknown;
+    const controls: AbortController[] = [];
+    const claim = (i: number) => {
+      if (winner === undefined) {
+        winner = i;
+        clearTimeout(timer);
+        controls.forEach((c, j) => { if (j !== i) c.abort(); });
+        if (i > 0) log.info({ hedgeMs }, "hedged model call won");
+      }
+      return winner === i;
+    };
+    const launch = (i: number) => {
+      const control = new AbortController();
+      controls[i] = control;
+      if (outer?.aborted) control.abort();
+      outer?.addEventListener("abort", () => control.abort(), { once: true });
+      const s = start(control.signal);
+      s.on("response.output_item.added", e => { if (claim(i)) for (const l of items) l(e); });
+      s.onText?.(e => { if (claim(i)) for (const l of texts) l(e); });
+      s.finalResponse().then(r => { if (claim(i)) resolve(r); }, err => {
+        if (winner === i) return reject(err);
+        if (winner !== undefined) return;
+        failed++;
+        firstError ??= err;
+        if (controls.length === 1) { clearTimeout(timer); reject(err); }
+        else if (failed === 2) reject(firstError);
+      });
+    };
+    const timer = setTimeout(() => { if (winner === undefined && failed === 0) launch(1); }, hedgeMs);
+    launch(0);
+  });
+  return {
+    on: (_event, listener) => items.push(listener),
+    onText: listener => texts.push(listener),
+    finalResponse: () => pending ??= run(),
   };
 }
 

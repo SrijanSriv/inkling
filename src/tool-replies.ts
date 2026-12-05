@@ -2,12 +2,15 @@ import { formatMusicReply } from "./music-replies.js";
 // Old assistant messages can contain invented tool receipts as well as real action notes.
 // Neither belongs in a user-facing answer or proves a tool ran in the current turn.
 export function stripToolStatusNotes(text: string): string {
-  return text.replace(/\((?:[a-z][a-z0-9]*_[a-z0-9_]+\b[^\n)]*|music command\b[^\n)]*)\)/gi, "").trim();
+  return text.replace(/^.*\bdeclaration:[a-z][a-z0-9_]*:[^\n]*$/gim, "")
+    .replace(/\((?:[a-z][a-z0-9]*_[a-z0-9_]+\b[^\n)]*|music command\b[^\n)]*)\)/gi, "")
+    .replace(/^\s*[*_`]*\(reacted\b[^\n]*\)[*_`]*\s*$/gim, "")
+    .trim();
 }
 
 export function cleanToolReply(text: string): string {
   return stripToolStatusNotes(text)
-    .replace(/^\s*\((reacted|sent|drafted|emailed|recommended|shared|made|started linking|asked to confirm|invited|showed|pressed|got to|asked them|set an auto-reply|added|updated|asked)\b.*\)\s*$/gim, "")
+    .replace(/^\s*[*_`]*\((sent|drafted|emailed|recommended|shared|made|started linking|asked to confirm|invited|showed|pressed|got to|asked them|set an auto-reply|added|updated|asked)\b[^\n]*\)[*_`]*\s*$/gim, "")
     .trim();
 }
 
@@ -25,7 +28,7 @@ export function contentWasDelivered(notes: string[]): boolean {
 }
 
 export function toolFailed(result: ToolResult): boolean {
-  if (/^(?:Error:|Couldn't\b|Could not\b|Music control failed:|That time has already passed\.|Not available here\.|Only .* can\b|Only in\b)/i.test(result.output)) return true;
+  if (/^(?:Error:|Couldn't\b|Could not\b|Music control failed:|That time has already passed\.|No reminder with id\b|Not available here\.|Only .* can\b|Only in\b)/i.test(result.output)) return true;
   try {
     const value = JSON.parse(result.output);
     return !!value && typeof value === "object" && (!!value.error || value.ok === false);
@@ -35,10 +38,45 @@ export function toolFailed(result: ToolResult): boolean {
 }
 
 /** An unrelated successful tool (e.g. a poll or a note) cannot back a reminder or playback claim. */
-export function unsupportedActionClaim(text: string, results: ToolResult[]): string | undefined {
+export function unsupportedActionClaim(text: string, results: ToolResult[], request = ""): string | undefined {
+  if (/\bC[1-9]\d*\b/i.test(text) && /\b(?:reply|type|say|send)\b[^.!?\n]{0,40}\b(?:yes|approve|confirm)\b|\b(?:approve|confirm)\s+(?:call\s+)?C[1-9]\d*\b|\byes\s+(?:and\s+)?C[1-9]\d*\b/i.test(text)) {
+    return "I haven't shown a new call preview here. Ask me to prepare the call again; approve only the full preview I actually send.";
+  }
   const succeeded = results.filter((result) => !toolFailed(result));
+  if (/\b(?:i(?:'ve| have| just)? (?:called|dialed|dialled)|(?:calling|dialing|dialling) (?:them|him|her|you|now)|call (?:is |has )?(?:connected|completed))\b|^\s*(?:called|dialed|dialled)\b/i.test(text)
+    && !/\b(?:not|couldn't|cannot|can't|wasn't|was not)\b/i.test(text)) {
+    const saved = succeeded.find(r => r.name === "phone_call_status");
+    return saved ? `Saved call state:\n${saved.output}` : "I couldn't verify that a phone call was placed. A preview is not a call; check /calls for the actual state.";
+  }
+  const reminderCancelled = /\b(?:reminder|brief)\b/i.test(`${text} ${request}`) && /\b(?:cancelled|canceled|disabled|removed|turned (?:it |the reminder |the brief )?off|stopped|(?:kar\s+diya\s+band)|band\s+(?:kar\s+)?(?:diya|hai))\b/i.test(text)
+    && !/\b(?:couldn't|cannot|can't|not|wasn't|was not)\b/i.test(text);
+  if (reminderCancelled && !succeeded.some(r => r.name === "cancel_reminder" && /^Cancelled:/i.test(r.output)
+    || r.name === "set_morning_brief" && r.output === "Morning brief turned off.")) {
+    return "I couldn't confirm that the reminder was turned off.";
+  }
+  if (/\breacted\b/i.test(text) && !succeeded.some(r => r.name === "react") && !/\b(?:not|couldn't|cannot|can't)\b/i.test(text)) {
+    return "I couldn't confirm that the reaction was sent.";
+  }
+  const addresses = text.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+  const verificationRequest = /\b(?:verify|make sure|correct|right)\b/i.test(request) && /@|\b(?:email|mail|address)\b/i.test(request)
+    && !/\b(?:send|sent|invite|draft|reply|booking|payment|order)\b/i.test(request);
+  if (addresses.length && (/\b(?:verified|confirmed|correct|right|definitely|sure)\b/i.test(text) || verificationRequest)
+    && !/\b(?:not|couldn't|cannot|can't|unverified|unconfirmed|isn't|is not)\b/i.test(text)) {
+    const sources = succeeded.filter(r => /^(?:open_link|gmail_find_email|gmail_read|gmail_search)$/.test(r.name)
+      && !/^No email address found\b/i.test(r.output))
+      .map(r => r.name === "open_link" ? r.output.split("\n\n").slice(1).join("\n\n") : r.output).join("\n").toLowerCase();
+    const published = new Set(sources.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []);
+    if (addresses.some(address => !published.has(address.toLowerCase()))) {
+      return "I couldn't verify that email address from a source. A naming pattern alone isn't confirmation.";
+    }
+  }
+  const emailClaim = /\b(?:sent|emailed)\b/i.test(text) && !/\b(?:not|never|nothing|wasn't|was not|couldn't)\s+(?:\w+\s+){0,2}(?:sent|emailed)\b/i.test(text);
+  if (emailClaim && results.some(r => r.name === "send_email" || r.name === "confirm_send" && /\b(?:email|emailed|mail)\b/i.test(r.output)) &&
+      !succeeded.some(r => /^(?:send_email|confirm_send)$/.test(r.name) && /^(?:Sent email\b|Email sent\b|Emailed\b|Sent\.)/i.test(r.output))) {
+    return "I couldn't confirm that the email was sent. A preview or draft is not delivery.";
+  }
   const reminder = /\b(?:i(?:'ll| will) remind|yaad dila (?:dunga|dungi|doonga|doongi)|reminder\b[^.!?\n]{0,60}\b(?:set|laga|kar)\s+(?:hai|diya|di|diye|dunga|dungi))\b/i.test(text);
-  if (reminder && !succeeded.some((r) => /^(?:set_reminder|list_reminders|date_add)$/.test(r.name))) {
+  if (reminder && !succeeded.some((r) => /^(?:set_reminder|date_add)$/.test(r.name))) {
     return "I couldn't confirm that the reminder was set.";
   }
   const musicTurn = results.some(r => r.name === "music_control");

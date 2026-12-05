@@ -61,15 +61,17 @@ export function cancelReminder(chatJid: string, id: string): string {
   return `Cancelled: ${match.text}`;
 }
 
-function nextDue(r: Reminder): string | undefined {
+export function nextDue(r: Pick<Reminder, "repeat" | "due" | "timeZone">, now = Date.now()): string | undefined {
   if (r.repeat === "none") return undefined;
   const [date, time] = toWallTime(new Date(r.due), r.timeZone).split("T");
   const d = new Date(`${date}T12:00:00Z`);
+  let next: Date;
   do {
     if (r.repeat === "monthly") d.setUTCMonth(d.getUTCMonth() + 1);
     else d.setUTCDate(d.getUTCDate() + (r.repeat === "weekly" ? 7 : 1));
-  } while (r.repeat === "weekdays" && [0, 6].includes(d.getUTCDay()));
-  return zonedToUtc(`${d.toISOString().slice(0, 10)}T${time}`, r.timeZone).toISOString();
+    next = zonedToUtc(`${d.toISOString().slice(0, 10)}T${time}`, r.timeZone);
+  } while ((r.repeat === "weekdays" && [0, 6].includes(d.getUTCDay())) || next.getTime() <= now);
+  return next.toISOString();
 }
 
 /** Sends reminders as they come due. `isGroup` decides whether to say who set it. */

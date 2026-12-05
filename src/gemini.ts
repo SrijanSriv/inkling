@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ResponseParams, Responses, ResponseStream } from "./ai.js";
 
 // Gemini's Chat Completions API behind the same Responses interface as every other model.
@@ -107,7 +108,15 @@ async function streamed(params: ResponseParams, added: (name: string)=>void,
   text: (event: {delta:string;itemId:string})=>void, options?: {signal?:AbortSignal}): Promise<OpenAI.Responses.Response> {
   // Gemini sometimes omits tool-call indexes. Consume raw chunks instead of the SDK accumulator,
   // using call IDs to join fragments and retaining the provider's signature metadata unchanged.
-  const stream = await gemini().chat.completions.create({...bodyOf(params),stream:true,stream_options:{include_usage:true}},options);
+  const create = () => gemini().chat.completions.create({...bodyOf(params),stream:true,stream_options:{include_usage:true}},options);
+  const stream = await (async () => {
+    try { return await create(); }
+    catch (error) {
+      if (!(error instanceof OpenAI.APIError) || error.status !== 503 || options?.signal?.aborted) throw error;
+      await delay(300, undefined, { signal: options?.signal });
+      return create();
+    }
+  })();
   const calls = new Map<number, OpenAI.Chat.Completions.ChatCompletionMessageFunctionToolCall>();
   const byId = new Map<string,number>();
   const announced = new Set<number>();

@@ -7,8 +7,10 @@ import http from "node:http";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
-import { responses, backgroundTuned } from "./ai.js";
+import { responses, backgroundTuned, hedgedStream } from "./ai.js";
 import { log } from "./log.js";
+import { appendFile } from "node:fs/promises";
+import path from "node:path";
 
 export type LiveDeps = {
   /** WhatsApp connected and no handover in progress. */
@@ -26,7 +28,7 @@ type Line = { who: "person" | "ellie"; text: string };
  * as it is written, so a voice frontend can speak the first sentence before the rest exists. */
 export async function directReply(text: string, history: Line[], signal: AbortSignal, onText?: (delta: string) => void): Promise<string> {
   const params = {
-    model: config.model, store: false, max_output_tokens: 2000,
+    model: config.liveModel ?? config.model, store: false, max_output_tokens: 2000,
     // Spoken replies want the first word fast: Gemini thinks least at "minimal".
     ...(config.provider === "gemini" ? { reasoning: { effort: "minimal" as const } } : backgroundTuned()),
     instructions: `You are ${config.name}, a friendly voice assistant in a spoken conversation, running in a phone app: `
@@ -41,7 +43,9 @@ export async function directReply(text: string, history: Line[], signal: AbortSi
     const res = await responses().create(params, { signal, timeout: 60_000 });
     return res.output_text.trim() || "Sorry, I lost my words there.";
   }
-  const stream = responses().stream(params, { signal });
+  const stream = config.liveHedgeMs > 0
+    ? hedgedStream(s => responses().stream(params, { signal: s }), config.liveHedgeMs, signal)
+    : responses().stream(params, { signal });
   stream.onText?.(e => onText(e.delta));
   const res = await stream.finalResponse();
   return res.output_text.trim() || "Sorry, I lost my words there.";
@@ -63,9 +67,34 @@ type Timing = { requestId: string; mode: string; at: number; started?: number; f
 const timings = new Map<string, Timing>();
 const since = (t: Timing) => Date.now() - t.at;
 function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout") {
+  // Also kept in the data folder: the journal can be memory-only and a reboot lost a whole conversation's timings.
+  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTextMs: t.firstText, totalMs: since(t) };
+  void appendFile(path.join(config.dataDir, "live-timing.jsonl"), JSON.stringify(row) + "\n", { mode: 0o600 }).catch(() => {});
   log.info({ requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started,
     firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
 }
+// A spoken status while a tool runs, so the voice app is not silent: it names what has started, never a result.
+const statuses = new Map<string, { said: Set<string>; send: (line: string) => void }>();
+const STATUS: [RegExp, string][] = [
+  // Each line names the tool's own action: a calendar question once spoke "Sorting out the reminder." because the
+  // model looked at reminders first.
+  [/^calendar_(add|update|invite)/, "Putting that in your calendar."], [/^calendar/, "Checking your calendar."],
+  [/^set_reminder/, "Setting that reminder."], [/^cancel_reminder/, "Cancelling that reminder."], [/reminder/, "Checking your reminders."],
+  [/mail|gmail/, "Checking your email."],
+  [/^(web_search|search|browse|open_link|recommend|watch)/, "Looking that up."], [/^(recall|memory)/, "Let me think back."],
+  [/^(drive|docs|sheets|tasks)/, "Checking your documents."], [/^(list|lists)_/, "Checking your lists."],
+];
+const SILENT = new Set(["voice_more_tools", "remember", "forget"]);
+/** Called by the agent when a tool starts in a turn; speaks at most two different status lines per turn. */
+export function liveStatus(id: string | undefined, tool: string): void {
+  const s = id ? statuses.get(id) : undefined;
+  if (!s || SILENT.has(tool) || s.said.size >= 2) return;
+  const line = STATUS.find(([re]) => re.test(tool))?.[1] ?? "One moment.";
+  if (s.said.has(line)) return;
+  s.said.add(line);
+  s.send(line);
+}
+
 /** Called by the queue when a live turn's model work starts, so queue wait and answer time are told apart. */
 export function liveStarted(id: string | null | undefined): void {
   const t = id ? timings.get(id) : undefined;
@@ -108,6 +137,17 @@ export function authorized(header: string | undefined, secret: string): boolean 
   return timingSafeEqual(given, createHash("sha256").update(secret).digest()) && !!header?.startsWith("Bearer ");
 }
 
+/** The reply without the opener, if the model repeated it anyway. */
+export function afterOpener(reply: string, opener: string): string {
+  if (!opener) return reply;
+  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+  const want = words(opener);
+  const re = /[\p{L}\p{N}']+/gu;
+  let m: RegExpExecArray | null, i = 0, end = 0;
+  while (i < want.length && (m = re.exec(reply)) && m[0].toLowerCase() === want[i]) { i++; end = m.index + m[0].length; }
+  return i === want.length ? reply.slice(end).replace(/^[\s,.;:!?-]+/u, "") : reply;
+}
+
 export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): http.Server {
   const send = (res: http.ServerResponse, status: number, data: unknown) => {
     if (!res.headersSent) res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
@@ -117,7 +157,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (req.method !== "POST" || req.url !== "/v1/turn") return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
     const arrived = Date.now();
-    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown };
+    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown; heard?: unknown; opener?: unknown };
     try {
       let raw = "";
       for await (const chunk of req) {
@@ -128,7 +168,13 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     } catch {
       return send(res, 400, { error: "expected JSON {requestId, text} under 64 KB" });
     }
-    const { requestId, text } = body;
+    const { requestId } = body;
+    // The frontend may already have said the first words of the reply (an opener, so the person hears something at
+    // once): the model writes only what comes next, and a repeated opener is cut off its reply.
+    const opener = typeof body.opener === "string" ? body.opener.replace(/[()"\n]/g, "").trim().slice(0, 120) : "";
+    const text = typeof body.text === "string" && opener
+      ? `(You already began your spoken reply out loud with: "${opener}". Reply with only the words that come next, so the two read as one natural reply; do not repeat or contradict them.) ${body.text.trim()}`
+      : body.text;
     if (typeof requestId !== "string" || !/^[\w@.:-]{1,120}$/.test(requestId) || typeof text !== "string" || !text.trim() || text.length > 4000) {
       return send(res, 400, { error: "requestId (1-120 of letters, digits, _@.:-) and text (1-4000 characters) are required" });
     }
@@ -145,7 +191,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
         res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
         const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
         try {
-          line({ reply: await directReply(text.trim(), history, stop.signal, delta => { firstText(); line({ delta }); }) });
+          line({ reply: afterOpener(await directReply(text.trim(), history, stop.signal, delta => { firstText(); line({ delta }); }), opener) });
           outcome = "replied";
         } catch (err) {
           if (stop.signal.aborted) return;
@@ -156,7 +202,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
         return res.end();
       }
       try {
-        const reply = await directReply(text.trim(), history, stop.signal);
+        const reply = afterOpener(await directReply(text.trim(), history, stop.signal), opener);
         outcome = "replied";
         return send(res, 200, { reply });
       } catch (err) {
@@ -172,7 +218,13 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     const id = messageId();
     timings.set(id, { requestId, mode: "ellie", at: arrived });
     const reply = new Promise<string>((resolve, reject) => waiting.set(id, { resolve, reject }));
-    if (!deps.submit(id, text.trim())) {
+    // The frontend says how much of the last spoken reply was heard before the person cut in, so Ellie knows she
+    // was stopped and what they missed. Her own words, from the owner's authenticated app.
+    const heard = typeof body.heard === "string" ? body.heard.trim().slice(0, 1000) : undefined;
+    const said = heard !== undefined
+      ? `(They interrupted your last spoken reply${heard ? `; they heard only: "${heard.replaceAll('"', "'")}"` : " before you said anything"}. Stop and answer what they say now.) ${text.trim()}`
+      : text.trim();
+    if (!deps.submit(id, said)) {
       waiting.delete(id);
       timings.delete(id);
       return send(res, 503, { error: "no owner is configured" });
@@ -191,15 +243,23 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       log.info({ withdrawn }, "live turn abandoned by the frontend");
     });
     const timer = setTimeout(() => settleLive(id, `No reply within ${Math.round(timeoutMs / 1000)} s`, true), timeoutMs);
+    // Streamed: {"status"} lines while tools run, then {"reply"} or {"error"}.
+    const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
+    if (body.stream === true) {
+      res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+      statuses.set(id, { said: new Set(), send: status => line({ status }) });
+    }
     try {
-      const text = await reply;
+      const text = afterOpener(await reply, opener);
       done = true;
-      send(res, 200, { reply: text });
+      if (body.stream === true) { line({ reply: text }); res.end(); } else send(res, 200, { reply: text });
     } catch (err) {
       done = true;
       const message = err instanceof Error ? err.message : String(err);
-      send(res, message.startsWith("No reply within") ? 504 : 502, { error: message });
+      if (body.stream === true) { line({ error: message }); res.end(); }
+      else send(res, message.startsWith("No reply within") ? 504 : 502, { error: message });
     } finally {
+      statuses.delete(id);
       clearTimeout(timer);
       active.delete(requestId);
     }

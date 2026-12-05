@@ -79,6 +79,8 @@ people you choose. It only ever replies to people on your list.
 - **See photos and understand voice notes** (gpt-4o-transcribe, with a per-person language hint). In groups, saying
   its name in a voice note calls it just like typing it. With an ElevenLabs key (`INKLING_ELEVENLABS_API_KEY`), a
   short reply to a voice note comes back as a voice note, and spoken reminders use that voice.
+- **Optional ordinary phone calls** and owner call reminders use a separate Twilio number, with an exact preview,
+  later typed approval, duration limits, and configured voice allowances. Off until configured. See [phone calls](docs/phone-calls.md).
 - **Reminders** ("remind me at 6", "every Monday at 9"; urgent ones also arrive as a spoken voice note), WhatsApp
   **polls** with readable votes, and emoji reactions.
 - **Google**, with several accounts per person (`/connect google`, `/google`, `/disconnect google [email]`): search

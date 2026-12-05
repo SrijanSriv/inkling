@@ -1,14 +1,17 @@
 import { feedbackBoundary, handleFeedback } from "./feedback.js";
 import { recordIssue, startReliabilityRetention } from "./reliability-store.js";
 import { commandHelp } from "./command-help.js";
+import { callMessage, callingAvailable, callingBoundary, requestCall } from "./calling-client.js";
+import { startOwnerCallBridge, type OwnerPhoneTurn } from "./calling-owner.js";
+import { speechText } from "./speech-gateway.js";
 import { startCommandAnnouncements } from "./command-announcements.js";
-import { articleAudio, articleAudioEnabled, createArticleOffer, articleOfferFor, articleOfferYes, isArticleOfferId } from "./article-audio.js";
+import { articleAudio, articleAudioEnabled, createArticleOffer, articleOfferFor, articleOfferYes, articleOfferFollowup, isArticleOfferId } from "./article-audio.js";
 import { shoppingErrorReply } from "./shopping-replies.js";
 import { householdCheckout, shoppingApprovalCandidate } from "./household-checkout.js";
 import { instamartEnabled } from "./instamart.js";
 import { householdShoppingAccess, householdShopStatus, controlHouseholdBasket } from "./household-shopping.js";
 import { resetTweetMemory, startTweetEditor, tweetsEnabled } from "./tweets.js";
-import { linkWorkflowCandidate, reserveLink, runLinkWorkflow } from "./link-workflow.js";
+import { acknowledgeLinkDelivery, linkWorkflowCandidate, reserveLink, runLinkWorkflow } from "./link-workflow.js";
 import { startCodingNotifications } from "./coding.js";
 import { config, findUserByPhone, getUsers, phonesOf, type User } from "./config.js";
 import { respond, type Chat, type ChatActions, type Incoming } from "./agent.js";
@@ -19,7 +22,7 @@ import { log } from "./log.js";
 import { addPerson, isDeclined, listPeople, noteWaiting, removePerson, setUserLocation, takeWaitingFor, waitingList } from "./people.js";
 import { pollResults } from "./polls.js";
 import { addReminder, cancelReminder, listReminders, startReminders } from "./reminders.js";
-import { clearHistory, encryptStoredChats, groupOpen, loadMemory, setGroupOpen } from "./store.js";
+import { appendHistory, clearHistory, encryptStoredChats, groupOpen, loadMemory, setGroupOpen } from "./store.js";
 import { bubbles } from "./text.js";
 import { adminLink, startWeb } from "./web.js";
 import { botPhone, groupInfo, link, markRead, releaseWhatsApp, nameCall, react, resendMedia, sendImage, sendDocument, sendPoll, sendText, sendVoiceNote, setPersonLookup, setAudioAccess, showTyping, startWhatsApp, type InboundMessage } from "./whatsapp.js";
@@ -39,10 +42,12 @@ import { linkPersonal as startLinking, personalConnected, setBotPhone, startPers
 import { startAnalytics, stopAnalytics } from "./analytics.js";
 import type { WAMessageKey } from "baileys";
 
-type Queued = { msg: InboundMessage; user: User; workflow?: boolean };
+type MessageQueued = { msg: InboundMessage; user: User; workflow?: boolean };
+type Queued = MessageQueued | { phone: OwnerPhoneTurn; resolve: (text: string) => void; reject: (error: Error) => void; enqueuedAt: number };
 
 // Messages that arrive while the assistant is still working on a chat's last one get answered together.
 const queues = new Map<string, { busy: boolean; pending: Queued[] }>();
+let ownerCallBridge: { close: () => void } | undefined;
 const roomSpeech = new RoomSpeech({muted:microphonePhysicalMuted});
 for(const signal of ["SIGTERM","SIGINT"] as const)process.once(signal,()=>roomSpeech.interrupt());
 
@@ -183,6 +188,7 @@ function enqueue(msg: InboundMessage, user: User, workflow = false): void {
  */
 async function handOver(): Promise<void> {
   handingOver = true;
+  ownerCallBridge?.close();
   log.info("a newer copy is starting: finishing replies in progress, then handing over WhatsApp");
   const until = Date.now() + 45_000;
   while ([...queues.values()].some((q) => q.busy) && Date.now() < until) await pause(500);
@@ -195,6 +201,22 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
   while (queue.pending.length && !handingOver) {
     // Workflow entries use the same serial chat queue, but never mix with human requests.
     const first = queue.pending[0];
+    if ("phone" in first) {
+      queue.pending.shift();
+      try {
+        const input = first.phone, user = getUsers().find(u => u.id === input.owner && u.owner);
+        if (!user || Date.now() - first.enqueuedAt > 15000 || !await input.valid()) throw new Error("Personal call turn expired");
+        const chat = { id: user.id, user }, jid = `${user.phone}@s.whatsapp.net`;
+        const actions = chatActions(chat, jid);
+        const reply = await respond(chat, [{ source: "phone", requestId: `PHONE${input.id}`, text: input.text, images: [], at: new Date(),
+          microphone: { doneAt: first.enqueuedAt, transcriptionMs: 0, warning: input.warning } }], actions, undefined, { signal: input.signal, valid: input.valid });
+        if (!await input.valid() || !reply) throw new Error("Personal call turn interrupted");
+        const spoken = speechText(reply);
+        if (spoken) first.resolve(spoken);
+        else { await sendReply(jid, reply); first.resolve("I've sent the full answer to your private WhatsApp so you can read it there."); }
+      } catch { first.reject(new Error("Personal call turn unavailable")); }
+      continue;
+    }
     if (first.msg.audioError) {
       queue.pending.shift();
       startedPending([first.msg]);
@@ -205,22 +227,27 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
     if (first.workflow) {
       queue.pending.shift();
       const { msg, user } = first;
+      let delivered = false;
       try {
         const members = msg.group ? async () => {
           const info = await groupInfo(msg.chatJid, true);
           return getUsers().filter(u => phonesOf(u).some(phone => info.phones.includes(phone))).map(u => u.id);
         } : undefined;
         const reply = await runLinkWorkflow(key, user.id, msg.key.id!, msg.text, members);
+        if (!reply) delivered = true; // Expired, revoked or already acknowledged work is terminal.
         if (reply) {
           await sendReply(msg.chatJid, reply);
+          acknowledgeLinkDelivery(key, user.id, msg.key.id!, msg.text);
+          delivered = true;
           if(articleAudioEnabled()&&reply.includes("\nSaved to "))await sendArticleOffer(key,msg.chatJid,msg.text.trim());
         }
       } catch { recordIssue(key,"link_delivery_failed"); log.warn({ chat: key }, "link workflow delivery failed"); }
-      finally { startedPending([msg]); }
+      finally { if (delivered) startedPending([msg]); }
       continue;
     }
-    const boundary = queue.pending.findIndex(item => item.workflow || feedbackBoundary(feedbackWords(item.msg), item.msg.replyToId) || isArticleOfferId(item.msg.replyToId) || item.msg.audioError || item.msg.source === "microphone" || shoppingApprovalCandidate(item.msg.typedText??item.msg.text));
-    const batch = queue.pending.splice(0, first.msg.source === "microphone" || feedbackBoundary(feedbackWords(first.msg), first.msg.replyToId) || isArticleOfferId(first.msg.replyToId) || shoppingApprovalCandidate(first.msg.typedText??first.msg.text) ? 1 : boundary < 0 ? queue.pending.length : boundary);
+    const boundary = queue.pending.findIndex(item => "phone" in item || item.workflow || feedbackBoundary(feedbackWords(item.msg), item.msg.replyToId) || isArticleOfferId(item.msg.replyToId) || item.msg.audioError || item.msg.source === "microphone" || shoppingApprovalCandidate(item.msg.typedText??item.msg.text) || callingBoundary(item.msg.typedText??item.msg.text));
+    const batch = queue.pending.splice(0, first.msg.source === "microphone" || feedbackBoundary(feedbackWords(first.msg), first.msg.replyToId) || isArticleOfferId(first.msg.replyToId) || shoppingApprovalCandidate(first.msg.typedText??first.msg.text) || callingBoundary(first.msg.typedText??first.msg.text) ? 1 : boundary < 0 ? queue.pending.length : boundary)
+      .map(item => { if ("phone" in item) throw new Error("Phone turns cannot be batched with WhatsApp messages"); return item; });
     startedPending(batch.map((b) => b.msg));
     const { msg: last, user } = batch.at(-1)!;
     const { chatJid } = last;
@@ -229,6 +256,7 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
     const chat: Chat = last.group ? await groupChat(key, chatJid, user) : { id: key, user };
     if (last.group) groupContext.delete(chatJid); // folded into this turn's saved history
 
+    let articleFollowup:string|undefined;
     if(batch.length===1&&isArticleOfferId(last.replyToId)&&articleOfferYes(last.typedText??last.text)){
       try{
         const offer=articleOfferFor(key,last.replyToId);
@@ -237,8 +265,10 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
         const actions=chatActions(chat,chatJid,last.key);
         const note=await articleAudio.start(key,user.id,last.key.id!,offer.url,"",offer.url,{send:actions.send,voice:actions.sendVoice!,allowed:actions.articleVoiceAllowed!});
         if(note.startsWith("That voice"))await sendReply(chatJid,note);
+        articleFollowup=articleOfferFollowup(last.typedText??last.text);
+        if(articleFollowup)articleFollowup=`About this article: ${offer.url}\n${articleFollowup}`;
       }catch(error){await sendReply(chatJid,error instanceof Error?error.message:"I couldn’t start the voice walkthrough.");}
-      continue;
+      if(!articleFollowup)continue;
     }
 
     // In groups, commands come after the mention: "@inkling /memory" or "inkling /reset".
@@ -255,6 +285,15 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       } catch { if(feedbackBoundary(words,last.replyToId)){await sendText(chatJid,"The private feedback list is unavailable. Nothing was shared; please try again later.");continue;} }
     }
     const shoppingWords=(last.typedText??last.text).replace(new RegExp(`^\\s*(@\\S+|${nameCall().source})[\\s,:]*`,"i"),"").trim();
+    if (batch.length === 1 && callingBoundary(shoppingWords)) {
+      let reply: string;
+      try { reply = await callMessage(user.id, key, shoppingWords, { id: last.key.id ?? "", at: last.at.getTime(), plain: last.plainText === true,
+        forwarded: !!last.forwarded, audio: !!last.audioOrigin || last.source === "microphone", private: !last.group }) ?? "Use /calls for calling status."; }
+      catch { reply = "I couldn't verify the calling result. An approved call may still be processing; check /calls before trying again."; }
+      await sendReply(chatJid, reply);
+      if (!last.group && user.owner) appendHistory(key, [{ role: "user", content: last.text }, { role: "assistant", content: reply }]);
+      continue;
+    }
     if(batch.length===1&&shoppingApprovalCandidate(shoppingWords)&&instamartEnabled()){
       try{
         const result=await householdCheckout.approve(user.id,key,shoppingWords,{plain:last.plainText===true,forwarded:last.forwarded===true,audio:!!last.audioOrigin||last.source==="microphone",at:last.at.getTime(),id:last.key.id??"",allowed:async()=>{
@@ -281,7 +320,7 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
     const stopTyping = showTyping(chatJid);
     let answerReady=false;
     try {
-      const incoming: Incoming[] = batch.map(({ msg, user }) => ({ ...msg, requestId: msg.key.id || undefined, from: user.name }));
+      const incoming: Incoming[] = batch.map(({ msg, user }) => ({ ...msg, ...(articleFollowup ? {text:articleFollowup} : {}), requestId: msg.key.id || undefined, from: user.name }));
       const agentStarted = Date.now();
       liveStarted(last.key.id);
       const preparation=last.source==="microphone"&&!last.group&&last.key.id?roomSpeech.prepare(user.id,last.key.id):undefined;
@@ -331,6 +370,7 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       log.error({ chat: chat.id, err }, "failed to respond");
       const limited = err && typeof err === "object" && "status" in err && err.status === 429;
       const failure = limited ? "My AI provider is limiting requests right now. Please try again later."
+        : err && typeof err === "object" && "status" in err && err.status === 503 ? "My AI provider is temporarily overloaded. Your request didn't finish. Please try again shortly."
         : "Something went wrong on my end. Try again in a minute?";
       settleLive(last.key.id,limited?"The AI provider is rate limiting requests":`Ellie failed to answer: ${err instanceof Error?err.message:String(err)}`,true);
       let delivered = false;
@@ -618,14 +658,14 @@ startLiveTurns({
     const current = getUsers().find(u => u.owner);
     if (!current) return false;
     const chatJid = `${current.phone}@s.whatsapp.net`;
-    onMessage({ source: "microphone", chatJid, phone: current.phone, senderName: current.name, text, images: [], plainText: false,
+    onMessage({ source: "microphone", voiceApp: true, chatJid, phone: current.phone, senderName: current.name, text, images: [], plainText: false,
       at: new Date(), key: { id, remoteJid: chatJid, fromMe: false } });
     return true;
   },
   withdraw: id => {
     for (const q of queues.values()) {
-      const i = q.pending.findIndex(p => p.msg.key.id === id);
-      if (i >= 0) { startedPending(q.pending.splice(i, 1).map(p => p.msg)); return true; }
+      const i = q.pending.findIndex(p => "msg" in p && p.msg.key.id === id);
+      if (i >= 0) { startedPending(q.pending.splice(i, 1).flatMap(p => "msg" in p ? [p.msg] : [])); return true; }
     }
     return false;
   },
@@ -634,6 +674,38 @@ startLiveTurns({
 const owner = getUsers().find((u) => u.owner);
 if (owner) startCodingNotifications(owner.id, notifyPerson(owner), () => link.connected);
 if (owner) startOperationNotifications(owner.id, notifyPerson(owner), () => link.connected);
+if (callingAvailable()) {
+  void startOwnerCallBridge({
+    available: () => link.connected && !handingOver,
+    deliver: async (id, text) => {
+      const user = getUsers().find(u => u.id === id && u.owner);
+      if (!user || !link.connected || handingOver) throw new Error("Private call verification unavailable");
+      await sendText(`${user.phone}@s.whatsapp.net`, text);
+    },
+    converse: turn => new Promise((resolve, reject) => {
+      if (!link.connected || handingOver || turn.signal.aborted) return reject(new Error("Personal call unavailable"));
+      const queue = queues.get(turn.owner) ?? { busy: false, pending: [] };
+      if (queue.pending.some(item => "phone" in item)) return reject(new Error("A phone turn is already queued"));
+      queues.set(turn.owner, queue); queue.pending.push({ phone: turn, resolve, reject, enqueuedAt: Date.now() });
+      if (!queue.busy) void drain(turn.owner, queue);
+    }),
+  }).then(bridge => { ownerCallBridge = bridge; }).catch(() => log.warn("Personal call bridge unavailable"));
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => ownerCallBridge?.close());
+  let busy = false;
+  setInterval(() => {
+    if (busy || !link.connected || handingOver) return;
+    const current = getUsers().find(u => u.owner); if (!current) return;
+    busy = true;
+    void (async () => {
+      const reply = await requestCall({ action: "events", actor: current.id });
+      for (const event of reply.events ?? []) {
+        const live = getUsers().find(u => u.id === current.id && u.owner); if (!live) return;
+        await sendText(`${live.phone}@s.whatsapp.net`, event.text, `CALL${event.id.toUpperCase()}`);
+        await requestCall({ action: "ack", actor: live.id, id: event.id });
+      }
+    })().catch(() => log.warn("Calling notifications delayed")).finally(() => { busy = false; });
+  }, 15000).unref();
+}
 startCommandAnnouncements(() => link.connected && !handingOver, sendText);
 startReliabilityRetention();
 startMailReview({
