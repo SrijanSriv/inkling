@@ -10,7 +10,7 @@ import { rawMusicReply, missingMusicDetails } from "./music-replies.js";
 import { codingEnabled, codingQuestions, codingTools, controlCoding } from "./coding.js";
 import OpenAI from "openai";
 import { hedgedStream, media, responses, tuned, type ResponseStream } from "./ai.js";
-import { liveDelta, liveDraft, liveSignal, liveStatus, liveStep } from "./live-turns.js";
+import { liveDelta, liveDraft, liveSignal, liveStatus, liveStep, withoutFillers } from "./live-turns.js";
 import { createHash } from "node:crypto";
 import { endTurn, generation, startTurn, tool as trackTool, track, type Turn } from "./analytics.js";
 import { openLink } from "./browse.js";
@@ -997,7 +997,7 @@ export function draftVoiceTurn(chat: Chat, text: string, signal: AbortSignal): {
  * any turn, so the next answer knows it was said. No model call. */
 export function recordVoiceTurn(chat: Chat, text: string, reply: string): void {
   const message: Incoming = { text, images: [], at: new Date(), source: "microphone", voiceApp: true };
-  archived(chat, appendHistory(chat.id, [{ role: "user", content: stamped(message, chat.user, false) }, { role: "assistant", content: reply }]));
+  archived(chat, appendHistory(chat.id, [{ role: "user", content: stamped(message, chat.user, false) }, { role: "assistant", content: withoutFillers(reply) }]));
 }
 
 /**
@@ -1480,7 +1480,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   endTurn(turn, { tools: toolCount, photos: images.length, replied: !!reply });
   archived(chat, appendHistory(chat.id, [
     { role: "user", content: saved, sourceIds: batch.map(m => m.requestId || `at-${m.at.getTime()}`) },
-    { role: "assistant", content: [phoneTurn ? phoneInterrupted ? "(Phone turn interrupted; audio delivery was not verified.)" : "(Phone answer generated; audio delivery was not verified.)" : "", reply, ...(phoneInterrupted ? toolResults.map(r => `(${r.name}: ${r.output})`) : []), ...did.map((d) => `(${d})`)].filter(Boolean).join("\n") },
+    { role: "assistant", content: [phoneTurn ? phoneInterrupted ? "(Phone turn interrupted; audio delivery was not verified.)" : "(Phone answer generated; audio delivery was not verified.)" : "", voiceAppTurn ? withoutFillers(reply) : reply, ...(phoneInterrupted ? toolResults.map(r => `(${r.name}: ${r.output})`) : []), ...did.map((d) => `(${d})`)].filter(Boolean).join("\n") },
   ]));
   if (!group && tweetsEnabled(user.id, chat.id) && !automatic) for (const incoming of batch) {
     if (!incoming.images.length) captureTweetInput(user.id, { id: incoming.requestId || `at-${incoming.at.getTime()}`, kind: "owner", text: incoming.text, at: incoming.at.getTime() });
