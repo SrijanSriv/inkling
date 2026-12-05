@@ -57,6 +57,21 @@ const parseHistory = (h: unknown): Line[] | undefined => {
 type Waiter = { resolve: (reply: string) => void; reject: (error: Error) => void };
 const waiting = new Map<string, Waiter>();
 
+// Per-stage times of each turn, in ms from when the request arrived, logged once per turn under the frontend's
+// requestId so the phone's diag.log and this log join. Names and times only, never the words.
+type Timing = { requestId: string; mode: string; at: number; started?: number; firstText?: number };
+const timings = new Map<string, Timing>();
+const since = (t: Timing) => Date.now() - t.at;
+function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout") {
+  log.info({ requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started,
+    firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
+}
+/** Called by the queue when a live turn's model work starts, so queue wait and answer time are told apart. */
+export function liveStarted(id: string | null | undefined): void {
+  const t = id ? timings.get(id) : undefined;
+  if (t && t.started === undefined) t.started = since(t);
+}
+
 export const liveTurnsEnabled = () => !!config.liveSecret;
 const active = new Set<string>();
 // A fresh id per attempt: the queue ignores ids it has seen, so a retry of the same requestId must not reuse one.
@@ -64,6 +79,11 @@ const messageId = () => `INKLIVE${randomUUID().replaceAll("-", "").toUpperCase()
 
 /** Called by the queue when a live turn has its answer (or failed). Ignores ids nobody waits for. */
 export function settleLive(id: string | null | undefined, reply: string, failed = false): void {
+  const t = id ? timings.get(id) : undefined;
+  if (t) {
+    timings.delete(id!);
+    logTiming(t, failed ? (reply.startsWith("No reply within") ? "timeout" : "failed") : "replied");
+  }
   const w = id ? waiting.get(id) : undefined;
   if (!w) return;
   waiting.delete(id!);
@@ -96,6 +116,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (!privateAddress(req.socket.remoteAddress ?? "")) return send(res, 403, { error: "forbidden" });
     if (req.method !== "POST" || req.url !== "/v1/turn") return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
+    const arrived = Date.now();
     let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown };
     try {
       let raw = "";
@@ -114,25 +135,33 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (body.mode === "direct") {
       const history = parseHistory(body.history);
       if (!history) return send(res, 400, { error: "history must be up to 40 of {who: person|ellie, text}" });
+      const t: Timing = { requestId, mode: "direct", at: arrived, started: Date.now() - arrived };
+      let outcome: "replied" | "failed" | "abandoned" = "abandoned";
       const stop = new AbortController();
-      res.on("close", () => stop.abort());
+      res.on("close", () => { stop.abort(); logTiming(t, outcome); });
+      const firstText = () => { if (t.firstText === undefined) t.firstText = since(t); };
       if (body.stream === true) {
         // Newline-delimited JSON: {"delta"} as the reply is written, then {"reply"} or {"error"} last.
         res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
         const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
         try {
-          line({ reply: await directReply(text.trim(), history, stop.signal, delta => line({ delta })) });
+          line({ reply: await directReply(text.trim(), history, stop.signal, delta => { firstText(); line({ delta }); }) });
+          outcome = "replied";
         } catch (err) {
           if (stop.signal.aborted) return;
+          outcome = "failed";
           log.warn({ err }, "direct live turn failed");
           line({ error: `Gemini failed: ${err instanceof Error ? err.message : String(err)}` });
         }
         return res.end();
       }
       try {
-        return send(res, 200, { reply: await directReply(text.trim(), history, stop.signal) });
+        const reply = await directReply(text.trim(), history, stop.signal);
+        outcome = "replied";
+        return send(res, 200, { reply });
       } catch (err) {
         if (stop.signal.aborted) return;
+        outcome = "failed";
         log.warn({ err }, "direct live turn failed");
         return send(res, 502, { error: `Gemini failed: ${err instanceof Error ? err.message : String(err)}` });
       }
@@ -141,9 +170,11 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (!deps.available()) return send(res, 503, { error: "Ellie's WhatsApp is not connected right now" });
     if (active.has(requestId)) return send(res, 409, { error: "this requestId is already waiting for a reply" });
     const id = messageId();
+    timings.set(id, { requestId, mode: "ellie", at: arrived });
     const reply = new Promise<string>((resolve, reject) => waiting.set(id, { resolve, reject }));
     if (!deps.submit(id, text.trim())) {
       waiting.delete(id);
+      timings.delete(id);
       return send(res, 503, { error: "no owner is configured" });
     }
     active.add(requestId);
@@ -154,6 +185,8 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       active.delete(requestId);
       if (done) return;
       waiting.delete(id);
+      const t = timings.get(id);
+      if (t) { timings.delete(id); logTiming(t, "abandoned"); }
       const withdrawn = deps.withdraw(id);
       log.info({ withdrawn }, "live turn abandoned by the frontend");
     });
