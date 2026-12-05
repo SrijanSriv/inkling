@@ -43,6 +43,30 @@ final class VoiceModels: ObservableObject {
     var tts: KokoroAneManager?
     var smartTurn: SmartTurn?
     var fillers: [String: [Float]] = [:]
+    /// One opener ready per kind of turn (Openers.swift), so it plays the moment a turn ends.
+    private(set) var openers: [Openers.Kind: (text: String, samples: [Float])] = [:]
+    private var openersMaking = false
+
+    func takeOpener(_ kind: Openers.Kind) -> (text: String, samples: [Float])? { openers.removeValue(forKey: kind) }
+
+    /// Makes the missing openers. Called while Ellie listens, never while she answers: Kokoro does one thing at a time,
+    /// and a reply's first sentence must not wait behind an opener for a later turn.
+    func makeOpeners() {
+        guard !openersMaking, let tts else { return }
+        let missing = Openers.Kind.allCases.filter { openers[$0] == nil }
+        guard !missing.isEmpty else { return }
+        openersMaking = true
+        Task {
+            defer { openersMaking = false }
+            for kind in missing {
+                let text = Openers.pick(kind)
+                // Said inside a longer sentence, then cut out, so it sounds unfinished rather than final.
+                guard let r = try? await tts.synthesizeDetailed(text: text + Openers.carrier, voice: Self.voice) else { continue }
+                openers[kind] = (text, Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations,
+                                                   words: text.split(separator: " ").count, space: 16))
+            }
+        }
+    }
     static let voice = "af_heart"
     enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
     struct Step: Identifiable { let id: String; var title: String; var state: StepState }
@@ -173,6 +197,7 @@ final class VoiceModels: ObservableObject {
             }
         }
         tts = t
+        makeOpeners()
         mark("voice", .done)
         log.info("voice ready after \(clock.duration(to: .now), privacy: .public)")
         return t
@@ -206,6 +231,8 @@ final class VoiceSession: ObservableObject {
     private var recorder: Recorder?
     private let notes = NotesKeeper()
     private var picker = FillerPicker()
+    /// The opener said for the turn being answered: the answer plays after it instead of cutting it off.
+    private var openerSaid: String?
     private var rng = SystemRandomNumberGenerator()
     private var pendingText = ""  // words of a turn sent to Ellie, kept so speaking again revises it
     private var queuedBuffers = 0
@@ -567,7 +594,8 @@ final class VoiceSession: ObservableObject {
         case .thinking:
             request?.cancel()  // the next end of turn sends the earlier words plus the new ones
             if captions.last?.fromEllie == true { captions.removeLast() }  // a reply that had started streaming
-            stopSpeaking()     // a filler may be playing
+            stopSpeaking()     // a filler or an opener may be playing
+            openerSaid = nil
             phase = .hearing
         default:
             break
@@ -646,9 +674,20 @@ final class VoiceSession: ObservableObject {
         let lfm = settings.voice == "lfm" ? VoiceModels.shared.lfm : nil
         let heard = heardBeforeCut
         heardBeforeCut = nil
-        // A short "yeah" to a statement, "hmm" to a question, the moment the turn ends (Kokoro voice only).
-        let backchannel = lfm == nil ? Backchannel.pick(for: words, using: &rng) : nil
-        if let b = backchannel, let s = VoiceModels.shared.fillers[b] {
+        // The moment the turn ends (Kokoro voice only): the first words of the answer when the kind of turn has an
+        // opener ready, else a short "yeah" to a statement or "hmm" to a question.
+        let kind = lfm == nil ? Openers.kind(of: words) : nil
+        let opener = kind.flatMap { VoiceModels.shared.takeOpener($0) }
+        let backchannel = lfm == nil && opener == nil ? Backchannel.pick(for: words, using: &rng) : nil
+        var openerCaption: UUID?
+        openerSaid = opener?.text
+        if let opener {
+            Diag.log("opener (\(kind!.rawValue), \(opener.text.split(separator: " ").count) words) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
+            let c = Caption(fromEllie: true, text: opener.text)
+            openerCaption = c.id
+            captions.append(c)
+            play(opener.samples, text: opener.text)
+        } else if let b = backchannel, let s = VoiceModels.shared.fillers[b] {
             Diag.log("backchannel \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             play(s)
         }
@@ -656,7 +695,7 @@ final class VoiceSession: ObservableObject {
             // A thinking sound only if the answer is slow, and not every time (Kokoro voice only).
             let filler = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(backchannel == nil ? 300 : 1800))
-                guard let self, !Task.isCancelled, self.phase == .thinking else { return }
+                guard let self, !Task.isCancelled, self.phase == .thinking, openerCaption == nil else { return }
                 if let f = self.picker.pick(answerReadyMs: nil, using: &self.rng), let s = VoiceModels.shared.fillers[f] { self.play(s) }
             }
             defer { filler.cancel() }
@@ -665,7 +704,7 @@ final class VoiceSession: ObservableObject {
                 Diag.log("asking \(requestId) (\(words.count) characters)")
                 // The reply is spoken as it streams in: each finished sentence goes to the voice at once.
                 var buffer = "", caption: UUID?
-                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history, heard: heard, onStatus: { [weak self] status in
+                let reply = try await Ellie.ask(settings: settings, requestId: requestId, text: words, history: history, heard: heard, opener: opener?.text, onStatus: { [weak self] status in
                     // Ellie's tools started: say so, in her words, while they run. It names what started, never a result.
                     guard let self, !Task.isCancelled, self.phase == .thinking || self.phase == .speaking else { return }
                     Diag.log("status \(requestId) after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
@@ -687,10 +726,11 @@ final class VoiceSession: ObservableObject {
                     for s in done { self.speakStreamed(s) }
                 }
                 guard let self, !Task.isCancelled else { return }
-                self.recorder?.event("ellie", reply, ms: Date().timeIntervalSince(asked) * 1000)
+                self.recorder?.event("ellie", opener.map { "\($0.text) \(reply)" } ?? reply, ms: Date().timeIntervalSince(asked) * 1000)
                 Diag.log("reply \(requestId) after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
                 self.pendingText = ""
                 if let i = self.captions.firstIndex(where: { $0.id == caption }) { self.captions[i].text = reply }
+                else if let o = opener, let i = self.captions.firstIndex(where: { $0.id == openerCaption }) { self.captions[i].text = "\(o.text) \(reply)" }
                 else { self.captions.append(Caption(fromEllie: true, text: reply)) }
                 if let lfm {
                     // Short answers: LFM says them, after its acknowledgement (the relay was tested on short
@@ -714,6 +754,7 @@ final class VoiceSession: ObservableObject {
                 self.pendingText = ""
                 self.captions.append(Caption(fromEllie: true, text: detail.map { "\(message)\n\($0)" } ?? message, failed: true))
                 self.haptic(.heavy)
+                self.openerSaid = nil  // a failure cuts the opener off rather than finishing its sentence
                 self.say(message)  // the real failure, in Kokoro's exact words, never LFM's paraphrase
             }
         }
@@ -786,11 +827,15 @@ final class VoiceSession: ObservableObject {
     }
 
     private func startSpeaking() {
-        stopSpeaking()  // a filler that is still playing gives way to the answer
+        let opener = openerSaid
+        openerSaid = nil
+        if opener == nil { stopSpeaking() }  // a filler that is still playing gives way to the answer
+        else { speech?.cancel(); sentencesIn?.finish(); sentencesIn = nil }  // the opener plays on; the answer follows it
         let (stream, cont) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .unbounded)
         sentencesIn = cont
         phase = .speaking
-        heard = []
+        // An opener that already finished playing counts as heard; one still playing is added when it ends.
+        heard = opener.map { o in scheduled.contains { $0.text == o } ? [] : [o] } ?? []
         speakingCaption = captions.last(where: { $0.fromEllie })?.id
         speech = Task { [weak self] in
             // The voice may still be loading on the first turn.
@@ -859,6 +904,7 @@ final class VoiceSession: ObservableObject {
             guard let self, self.phase == .speaking, self.queuedBuffers == 0 else { return }
             self.phase = self.muted ? .muted : .listening
             self.level = 0
+            VoiceModels.shared.makeOpeners()
         }
     }
 

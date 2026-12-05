@@ -105,20 +105,20 @@ enum Keychain {
 enum Ellie {
     /// Gemini's "high demand" 503 usually clears within a moment: one quick retry, unless words already arrived.
     /// `onDelta` gets the reply as it is written (direct mode streams; Ellie mode answers in one piece).
-    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = [], heard: String? = nil,
+    static func ask(settings: Settings, requestId: String, text: String, history: [Caption] = [], heard: String? = nil, opener: String? = nil,
                     onStatus: @escaping @MainActor (String) -> Void = { _ in }, onDelta: @escaping @MainActor (String) -> Void = { _ in }) async throws -> String {
         var got = false
         let relay: @MainActor (String) -> Void = { got = true; onDelta($0) }
         let status: @MainActor (String) -> Void = { got = true; onStatus($0) }
-        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history, heard: heard, onStatus: status, onDelta: relay) } catch let e as EllieError {
+        do { return try await askOnce(settings: settings, requestId: requestId, text: text, history: history, heard: heard, opener: opener, onStatus: status, onDelta: relay) } catch let e as EllieError {
             guard !got, let d = e.detail, EllieError.busy(d) else { throw e }
             Diag.log("busy, retrying once")
             try await Task.sleep(for: .milliseconds(400))
-            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history, heard: heard, onStatus: onStatus, onDelta: onDelta)
+            return try await askOnce(settings: settings, requestId: requestId + "-retry", text: text, history: history, heard: heard, opener: opener, onStatus: onStatus, onDelta: onDelta)
         }
     }
 
-    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption], heard: String?,
+    private static func askOnce(settings: Settings, requestId: String, text: String, history: [Caption], heard: String?, opener: String?,
                                 onStatus: @escaping @MainActor (String) -> Void, onDelta: @escaping @MainActor (String) -> Void) async throws -> String {
         guard let secret = settings.secret, let base = URL(string: settings.url) else { throw EllieError.notConfigured }
         var req = URLRequest(url: base.appendingPathComponent("v1/turn"), timeoutInterval: 130)
@@ -132,6 +132,8 @@ enum Ellie {
         ]
         // What the person heard of the last reply before cutting in, so Ellie knows she was stopped.
         if let heard { body["heard"] = String(heard.prefix(1000)) }
+        // The first words of the reply, already said on the phone: Ellie writes only what comes next.
+        if let opener { body["opener"] = opener }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
