@@ -9,6 +9,8 @@ import { isIP } from "node:net";
 import { config } from "./config.js";
 import { responses, backgroundTuned, hedgedStream } from "./ai.js";
 import { log } from "./log.js";
+import { appendFile } from "node:fs/promises";
+import path from "node:path";
 
 export type LiveDeps = {
   /** WhatsApp connected and no handover in progress. */
@@ -65,13 +67,20 @@ type Timing = { requestId: string; mode: string; at: number; started?: number; f
 const timings = new Map<string, Timing>();
 const since = (t: Timing) => Date.now() - t.at;
 function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout") {
+  // Also kept in the data folder: the journal can be memory-only and a reboot lost a whole conversation's timings.
+  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTextMs: t.firstText, totalMs: since(t) };
+  void appendFile(path.join(config.dataDir, "live-timing.jsonl"), JSON.stringify(row) + "\n", { mode: 0o600 }).catch(() => {});
   log.info({ requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started,
     firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
 }
 // A spoken status while a tool runs, so the voice app is not silent: it names what has started, never a result.
 const statuses = new Map<string, { said: Set<string>; send: (line: string) => void }>();
 const STATUS: [RegExp, string][] = [
-  [/^calendar/, "Checking your calendar."], [/reminder/, "Sorting out the reminder."], [/mail|gmail/, "Checking your email."],
+  // Each line names the tool's own action: a calendar question once spoke "Sorting out the reminder." because the
+  // model looked at reminders first.
+  [/^calendar_(add|update|invite)/, "Putting that in your calendar."], [/^calendar/, "Checking your calendar."],
+  [/^set_reminder/, "Setting that reminder."], [/^cancel_reminder/, "Cancelling that reminder."], [/reminder/, "Checking your reminders."],
+  [/mail|gmail/, "Checking your email."],
   [/^(web_search|search|browse|open_link|recommend|watch)/, "Looking that up."], [/^(recall|memory)/, "Let me think back."],
   [/^(drive|docs|sheets|tasks)/, "Checking your documents."], [/^(list|lists)_/, "Checking your lists."],
 ];
