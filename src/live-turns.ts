@@ -7,7 +7,7 @@ import http from "node:http";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
-import { responses, backgroundTuned } from "./ai.js";
+import { responses, backgroundTuned, hedgedStream } from "./ai.js";
 import { log } from "./log.js";
 
 export type LiveDeps = {
@@ -41,7 +41,9 @@ export async function directReply(text: string, history: Line[], signal: AbortSi
     const res = await responses().create(params, { signal, timeout: 60_000 });
     return res.output_text.trim() || "Sorry, I lost my words there.";
   }
-  const stream = responses().stream(params, { signal });
+  const stream = config.liveHedgeMs > 0
+    ? hedgedStream(s => responses().stream(params, { signal: s }), config.liveHedgeMs, signal)
+    : responses().stream(params, { signal });
   stream.onText?.(e => onText(e.delta));
   const res = await stream.finalResponse();
   return res.output_text.trim() || "Sorry, I lost my words there.";
