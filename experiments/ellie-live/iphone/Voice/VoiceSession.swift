@@ -194,14 +194,14 @@ final class VoiceModels: ObservableObject {
         // Fillers are the same audio every run: synthesize once, then read them from disk.
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-v7-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for f in Bridges.phrases {
+        for f in [Ack.okay] + Backchannel.statement + Bridges.phrases {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
             if let d = try? Data(contentsOf: file), !d.isEmpty {
                 fillers[f] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
             } else {
                 // Said slower than the answer: at normal speed a "hmm" was 0.26 s of sound, "too hurried, too quick"
-                // (srijan).
-                let samples = try await Self.phrase(f, t, speed: 0.75)
+                // (srijan). The "okay" is drawn out further: 0.82 s at 0.45.
+                let samples = try await Self.phrase(f, t, speed: f == Ack.okay ? 0.45 : f.contains(" ") ? 0.75 : 0.6)
                 fillers[f] = samples
                 try? samples.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: file)
             }
@@ -242,6 +242,7 @@ final class VoiceSession: ObservableObject {
     private let notes = NotesKeeper()
     /// The "okay" said for the turn being answered: the answer plays after it instead of cutting it off.
     private var openerSaid: String?
+    private var rng = SystemRandomNumberGenerator()
     private var pendingText = ""  // words of a turn sent to Ellie, kept so speaking again revises it
     private var queuedBuffers = 0
     /// Ellie's audio in the player, oldest first, so a barge-in knows what was actually heard.
@@ -740,11 +741,16 @@ final class VoiceSession: ObservableObject {
             savedReply(kind, words: words, heardBefore: heard, requestId: requestId)
             return
         }
-        // Nothing is said the moment a turn ends: the answer is the first sound. Every start sound tried on 2026-12-05
-        // and 06 (openers, hums, "okay", built hums) sounded wrong to srijan ("huh, mama, mama"), and the call
-        // without them "flows better". A slow answer still gets a waiting phrase (`bridge`).
-        openerSaid = nil
+        // The moment the turn ends (Kokoro voice only): a drawn-out "okay" on a turn that gets a real answer, else
+        // "yeah" to a statement. A revised turn (they spoke again while she thought) already had its own.
+        let kind = lfm == nil && !revising ? Openers.kind(of: words) : nil
+        let ack = kind != nil ? Ack.okay : lfm == nil && !revising ? Backchannel.pick(for: words, using: &rng) : nil
+        openerSaid = kind != nil ? Ack.okay : nil  // the answer waits for the "okay" to finish instead of cutting it off
         draftNote = (turnCount % 2 == 1) ? "draft on, none fired" : "draft off"
+        if let a = ack, let s = VoiceModels.shared.fillers[a] {
+            Diag.log("\(kind == nil ? "backchannel" : "okay") \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
+            play(s)
+        }
         if lfm == nil { bridge() }
         // A draft started while they finished goes with the turn when it was made from the same words and
         // interruption note; the Pi checks its own context too. Case and punctuation from the recognizer don't count.
@@ -1184,3 +1190,27 @@ enum Bridges {
     static let phrases = ["let me think,", "one sec,", "let me see,", "hang on,"]
 }
 
+/// The drawn-out "okay" said the moment a turn ends, on turns that get a real answer. Spelled "Okaaay," and said at
+/// speed 0.45: 0.82 s, heard as "Okay" by Whisper alone and before an answer, and smoother than "Okayyy," (voicing
+/// 0.71 against 0.60 at 0.5).
+enum Ack {
+    static let okay = "Okaaay,"
+}
+
+/// What Ellie says the moment a turn ends that gets no "okay": "yeah" to a statement, nothing to a question (its "hmm"
+/// came out as noise). The person asked for it so the first sound comes sooner and the call sounds like one.
+enum Backchannel {
+    static let statement = ["yeah"]  // "right", cut this short, was heard as "Right?"
+    nonisolated static func isQuestion(_ words: String) -> Bool {
+        let t = words.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t.hasSuffix("?") { return true }
+        // "okay what do you think..." is a question: lead-ins don't count (17:54 call: it got "Yes.").
+        let lead: Set<String> = ["okay", "ok", "so", "and", "but", "hey", "um", "uh", "then", "alright", "well", "oh", "i", "said", "like", "yeah", "hi", "hello"]
+        let first = t.split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init).first { !lead.contains($0) } ?? ""
+        return ["what", "what's", "who", "who's", "where", "where's", "when", "why", "how", "how's", "which", "is", "are", "am",
+                "do", "does", "did", "can", "could", "would", "will", "should", "shall", "may", "have", "has", "was", "were"].contains(first)
+    }
+    static func pick<G: RandomNumberGenerator>(for words: String, using rng: inout G) -> String? {
+        isQuestion(words) ? nil : statement.randomElement(using: &rng)
+    }
+}
