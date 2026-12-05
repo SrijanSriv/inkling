@@ -10,7 +10,7 @@ import { rawMusicReply, missingMusicDetails } from "./music-replies.js";
 import { codingEnabled, codingQuestions, codingTools, controlCoding } from "./coding.js";
 import OpenAI from "openai";
 import { hedgedStream, media, responses, tuned, type ResponseStream } from "./ai.js";
-import { liveDelta, liveDraft, liveStatus } from "./live-turns.js";
+import { liveDelta, liveDraft, liveSignal, liveStatus, liveStep } from "./live-turns.js";
 import { createHash } from "node:crypto";
 import { endTurn, generation, startTurn, tool as trackTool, track, type Turn } from "./analytics.js";
 import { openLink } from "./browse.js";
@@ -1172,6 +1172,8 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   // A draft the phone asked for while the person was still talking, used only if it was made from this exact context.
   const draft = voiceAppTurn && voiceDraft && batch.length === 1 ? liveDraft(batch[0].requestId) : undefined;
   const draftMatches = !!draft && draft.key === draftKey(model, system + VOICE_DRAFT_RULE, input, batch[0].text);
+  // Set when the voice app withdraws this turn (the person kept talking); it stops only the conversation step.
+  const withdrawn = voiceAppTurn ? liveSignal(batch.at(-1)?.requestId) : undefined;
   input.push({
     role: "user",
     content: [
@@ -1231,7 +1233,11 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       if (phoneControl && !await phoneActive()) { reply = ""; break; }
       if(step>0||!voiceDraft||microphoneIncomplete)preparation?.invalidate();
       const modelStarted = Date.now();
-      const reused = step === 0 && voiceDraft && draftMatches ? await draft!.response.catch(() => undefined) : undefined;
+      // A draft is not hedged, and Gemini sometimes stalls (13.9 s for one sentence, 2026-12-05): wait for it no longer
+      // than a request would wait before its hedge, then make the turn's own request.
+      const reused = step === 0 && voiceDraft && draftMatches
+        ? await Promise.race([draft!.response.catch(() => undefined), new Promise<undefined>(r => setTimeout(r, config.liveHedgeMs || 1200))])
+        : undefined;
       if (step === 0 && draft) log.info({ matched: draftMatches, reused: !!reused, waitedMs: Date.now() - modelStarted }, "voice draft");
       const requestTools = finishWithoutTools || voiceDraft ? [] : tools;
       const request = (signal?: AbortSignal) => responses().stream({
@@ -1241,8 +1247,8 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       // Voice-app turns wait on the model's slow tail, so a silent first request gets a twin (INKLING_LIVE_HEDGE_MS).
       const stream = reused ? { on: () => {}, finalResponse: async () => reused } as ResponseStream
         : voiceAppTurn && config.liveHedgeMs > 0
-        ? hedgedStream(request, config.liveHedgeMs, phoneControl?.signal)
-        : request(phoneControl?.signal);
+        ? hedgedStream(request, config.liveHedgeMs, phoneControl?.signal ?? (voiceDraft ? withdrawn : undefined))
+        : request(phoneControl?.signal ?? (voiceDraft ? withdrawn : undefined));
       if (voiceAppTurn && step === 0 && voiceDraft && !reused) {
         // The phone speaks finished sentences of this conversation-only step as they arrive (Ellie Live).
         let itemId: string | undefined;
@@ -1276,6 +1282,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
         inputTokens: response.usage?.input_tokens, cachedTokens: response.usage?.input_tokens_details?.cached_tokens,
         outputTokens: response.usage?.output_tokens, reasoningTokens: response.usage?.output_tokens_details?.reasoning_tokens,
       }, "microphone model completed");
+      if (voiceAppTurn) liveStep(batch.at(-1)?.requestId, `${voiceDraft ? "conversation" : finishWithoutTools ? "final" : "tools"}${reused ? " (draft)" : ""} ${Date.now() - modelStarted}ms`);
 
       input.push(...response.output.map(asInput));
       if (voiceDraft) {
@@ -1384,6 +1391,13 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
     }
   } catch (err) {
     preparation?.invalidate();
+    if (withdrawn?.aborted && !toolResults.length) {
+      // The voice app withdrew the turn during its conversation step: nothing ran, and the revised turn carries
+      // these words, so nothing is saved.
+      log.info({ chat: chat.id }, "voice turn withdrawn");
+      endTurn(turn, { tools: 0, photos: images.length, replied: false });
+      return "";
+    }
     if (phoneTurn && phoneControl?.signal.aborted) {
       archived(chat, appendHistory(chat.id, [
         { role: "user", content: userText, sourceIds: batch.map(m => m.requestId || `at-${m.at.getTime()}`) },
