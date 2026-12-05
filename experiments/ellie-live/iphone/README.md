@@ -11,12 +11,14 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `86f332d` ("Stream voice replies sentence by sentence"), installed 2026-12-04
-evening at srijan's request. Its streamed direct mode needs the matching `src/live-turns.ts` on the Pi, which
-waits for srijan's yes to merge and deploy; until then the phone falls back to whole replies.
+The installed build is commit `daa2e0a` ("Keep debugging audio on by default"), installed 2026-12-05 at srijan's
+request. It includes a800d5e and f3ec940. Defaults: Parakeet, Kokoro + fillers, Apple notes, keep audio on. LFM runs
+only if srijan picks it in Settings, which starts its 1.1 GB download. Streamed direct mode still needs the matching
+`src/live-turns.ts` on the Pi (srijan's yes to merge and deploy); until then the phone falls back to whole replies.
 Fixes waiting for the next install go in the list below, so they ship together when srijan asks.
 
-### Waiting for the next install
+### In the installed build (daa2e0a)
+
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
   one analyzer session per turn; its model downloads once and shows as a setup step). diag.log gains, per turn and
@@ -34,3 +36,7 @@ Fixes waiting for the next install go in the list below, so they ship together w
   minutes of silence (3 by default, 0 for never).
 - diag.log per turn: the voice engine, whether LFM or Kokoro said the result, LFM first audio, note writer ms and
   notes length.
+
+### Waiting for the next install
+
+- (none yet)
