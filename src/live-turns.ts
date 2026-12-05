@@ -68,6 +68,24 @@ function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "tim
   log.info({ requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started,
     firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
 }
+// A spoken status while a tool runs, so the voice app is not silent: it names what has started, never a result.
+const statuses = new Map<string, { said: Set<string>; send: (line: string) => void }>();
+const STATUS: [RegExp, string][] = [
+  [/^calendar/, "Checking your calendar."], [/reminder/, "Sorting out the reminder."], [/mail|gmail/, "Checking your email."],
+  [/^(web_search|search|browse|open_link|recommend|watch)/, "Looking that up."], [/^(recall|memory)/, "Let me think back."],
+  [/^(drive|docs|sheets|tasks)/, "Checking your documents."], [/^(list|lists)_/, "Checking your lists."],
+];
+const SILENT = new Set(["voice_more_tools", "remember", "forget"]);
+/** Called by the agent when a tool starts in a turn; speaks at most two different status lines per turn. */
+export function liveStatus(id: string | undefined, tool: string): void {
+  const s = id ? statuses.get(id) : undefined;
+  if (!s || SILENT.has(tool) || s.said.size >= 2) return;
+  const line = STATUS.find(([re]) => re.test(tool))?.[1] ?? "One moment.";
+  if (s.said.has(line)) return;
+  s.said.add(line);
+  s.send(line);
+}
+
 /** Called by the queue when a live turn's model work starts, so queue wait and answer time are told apart. */
 export function liveStarted(id: string | null | undefined): void {
   const t = id ? timings.get(id) : undefined;
@@ -119,7 +137,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (req.method !== "POST" || req.url !== "/v1/turn") return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
     const arrived = Date.now();
-    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown };
+    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown; heard?: unknown };
     try {
       let raw = "";
       for await (const chunk of req) {
@@ -174,7 +192,13 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     const id = messageId();
     timings.set(id, { requestId, mode: "ellie", at: arrived });
     const reply = new Promise<string>((resolve, reject) => waiting.set(id, { resolve, reject }));
-    if (!deps.submit(id, text.trim())) {
+    // The frontend says how much of the last spoken reply was heard before the person cut in, so Ellie knows she
+    // was stopped and what they missed. Her own words, from the owner's authenticated app.
+    const heard = typeof body.heard === "string" ? body.heard.trim().slice(0, 1000) : undefined;
+    const said = heard !== undefined
+      ? `(They interrupted your last spoken reply${heard ? `; they heard only: "${heard.replaceAll('"', "'")}"` : " before you said anything"}. Stop and answer what they say now.) ${text.trim()}`
+      : text.trim();
+    if (!deps.submit(id, said)) {
       waiting.delete(id);
       timings.delete(id);
       return send(res, 503, { error: "no owner is configured" });
@@ -193,15 +217,23 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       log.info({ withdrawn }, "live turn abandoned by the frontend");
     });
     const timer = setTimeout(() => settleLive(id, `No reply within ${Math.round(timeoutMs / 1000)} s`, true), timeoutMs);
+    // Streamed: {"status"} lines while tools run, then {"reply"} or {"error"}.
+    const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
+    if (body.stream === true) {
+      res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+      statuses.set(id, { said: new Set(), send: status => line({ status }) });
+    }
     try {
       const text = await reply;
       done = true;
-      send(res, 200, { reply: text });
+      if (body.stream === true) { line({ reply: text }); res.end(); } else send(res, 200, { reply: text });
     } catch (err) {
       done = true;
       const message = err instanceof Error ? err.message : String(err);
-      send(res, message.startsWith("No reply within") ? 504 : 502, { error: message });
+      if (body.stream === true) { line({ error: message }); res.end(); }
+      else send(res, message.startsWith("No reply within") ? 504 : 502, { error: message });
     } finally {
+      statuses.delete(id);
       clearTimeout(timer);
       active.delete(requestId);
     }

@@ -10,6 +10,7 @@ import { rawMusicReply, missingMusicDetails } from "./music-replies.js";
 import { codingEnabled, codingQuestions, codingTools, controlCoding } from "./coding.js";
 import OpenAI from "openai";
 import { hedgedStream, media, responses, tuned } from "./ai.js";
+import { liveStatus } from "./live-turns.js";
 import { endTurn, generation, startTurn, tool as trackTool, track, type Turn } from "./analytics.js";
 import { openLink } from "./browse.js";
 import { callCalendarTool, calendarTools, describeEvent, findEvent, resolveEvent } from "./calendar.js";
@@ -1173,6 +1174,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       // Streaming shows the moment a search or tool starts, so the acknowledgement lands within a second or two.
       stream.on("response.output_item.added", ({ item }) => {
         if(item.type==="function_call"||item.type==="web_search_call")preparation?.invalidate();
+        if (voiceAppTurn && (item.type === "function_call" || item.type === "web_search_call")) liveStatus(batch.at(-1)?.requestId, item.type === "function_call" ? item.name : "web_search");
         if (item.type === "web_search_call") acknowledge(ackEmoji("web_search"));
         else if (item.type === "function_call" && SLOW.test(item.name)) acknowledge(ackEmoji(item.name));
       });
