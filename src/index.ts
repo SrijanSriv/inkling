@@ -14,7 +14,7 @@ import { resetTweetMemory, startTweetEditor, tweetsEnabled } from "./tweets.js";
 import { acknowledgeLinkDelivery, linkWorkflowCandidate, reserveLink, runLinkWorkflow } from "./link-workflow.js";
 import { startCodingNotifications } from "./coding.js";
 import { config, findUserByPhone, getUsers, phonesOf, type User } from "./config.js";
-import { respond, type Chat, type ChatActions, type Incoming } from "./agent.js";
+import { draftVoiceTurn, recordVoiceTurn, respond, type Chat, type ChatActions, type Incoming } from "./agent.js";
 import { disconnectGoogle, googleAccounts, googleConfigured, googleConnectEnabled, googleConnectLink, serviceNames } from "./google.js";
 import { guestMessage, isGuest } from "./guests.js";
 import { keepAlive, keepPending, startedPending, takePending, waitForHandover } from "./handoff.js";
@@ -660,6 +660,16 @@ startLiveTurns({
     const chatJid = `${current.phone}@s.whatsapp.net`;
     onMessage({ source: "microphone", voiceApp: true, chatJid, phone: current.phone, senderName: current.name, text, images: [], plainText: false,
       at: new Date(), key: { id, remoteJid: chatJid, fromMe: false } });
+    return true;
+  },
+  draft: (text, signal) => {
+    const current = getUsers().find(u => u.owner);
+    return current ? draftVoiceTurn({ id: current.id, user: current }, text, signal) : undefined;
+  },
+  record: (text, reply) => {
+    const current = getUsers().find(u => u.owner);
+    if (!current) return false;
+    recordVoiceTurn({ id: current.id, user: current }, text, reply);
     return true;
   },
   withdraw: id => {
