@@ -82,9 +82,15 @@ final class VoiceModels: ObservableObject {
 
     /// An opener's audio: said inside a longer sentence, slower than the answer, then cut out, so it sounds unfinished
     /// and thoughtful rather than final.
-    static func opener(_ text: String, _ tts: KokoroAneManager) async throws -> [Float] {
-        let r = try await tts.synthesizeDetailed(text: text + Openers.carrier, voice: voice, speed: Openers.speed)
-        return Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16)
+    /// Phrase by phrase: each comma phrase is said on its own and cut, so every comma gets a thinking pause (about
+    /// 0.4 s). Said whole, Kokoro ran "Oh, okay, hmm, I hear you, and" together in 1.3 s (2026-12-05).
+    static func opener(_ text: String, _ tts: KokoroAneManager, speed: Float = Openers.speed) async throws -> [Float] {
+        var out: [Float] = []
+        for part in text.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty {
+            let r = try await tts.synthesizeDetailed(text: part + Openers.carrier, voice: voice, speed: speed)
+            out += Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: part.split(separator: " ").count, space: 16)
+        }
+        return out
     }
     enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
     struct Step: Identifiable { let id: String; var title: String; var state: StepState }
@@ -201,15 +207,16 @@ final class VoiceModels: ObservableObject {
         let t = KokoroAneManager(version: .v3)
         try await t.initialize(preloadVoices: [Self.voice])
         // Fillers are the same audio every run: synthesize once, then read them from disk.
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-\(Self.voice)")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-slow-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for f in FillerPicker.fillers + Backchannel.all {
+        for f in FillerPicker.fillers + Backchannel.all + Bridges.all {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
             if let d = try? Data(contentsOf: file), !d.isEmpty {
                 fillers[f] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
             } else {
-                // Plain Kokoro: the trailing-off shape (Trail.swift) sounded harsh, "like you're coughing" (srijan).
-                let samples = try await t.synthesizeDetailed(text: f, voice: Self.voice).samples
+                // Said slowly and unfinished, like the openers: at normal speed a "hmm" was 0.26 s of sound, "too
+                // hurried, too quick" (srijan). The trailing-off shape (Trail.swift) sounded "like you're coughing".
+                let samples = try await Self.opener(f, t, speed: f.split(separator: " ").count == 1 ? 0.5 : 0.7)
                 fillers[f] = samples
                 try? samples.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: file)
             }
@@ -312,7 +319,13 @@ final class VoiceSession: ObservableObject {
                     Diag.log("engine configuration changed")
                     MainActor.assumeIsolated { self?.restartAfterChange() }
                 },
-                NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { n in Diag.log("session interrupted \(n.userInfo ?? [:])") },
+                // An interruption (another app or a call takes the audio, 16:14 call: '!pri') stops the engine. When
+                // it ends the session must be made active again before the engine can restart.
+                NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+                    Diag.log("session interrupted \(n.userInfo ?? [:])")
+                    let ended = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.ended.rawValue
+                    if ended { MainActor.assumeIsolated { self?.restartAfterChange() } }
+                },
             ]
             Task { [engine] in
                 for s in [1, 3] { try? await Task.sleep(for: .seconds(s)); Diag.log("after \(s)s engine running \(engine.isRunning), app state \(UIApplication.shared.applicationState.rawValue)") }
@@ -420,15 +433,22 @@ final class VoiceSession: ObservableObject {
     }
 
     /// iOS stopped the engine to reconfigure it: reconnect the microphone and start again.
+    /// While another app holds the audio (an interruption), starting fails with '!pri' until it lets go: the
+    /// watchdog keeps trying each second, and only 30 s of failures end the conversation.
+    private var restartFailures = 0
     private func restartAfterChange() {
         guard frames != nil else { return }  // the conversation has ended
         do {
+            try? AVAudioSession.sharedInstance().setActive(true)
             try installMicTap()
             engine.prepare()
             try engine.start()
+            restartFailures = 0
             Diag.log("engine restarted after a configuration change, running \(engine.isRunning)")
         } catch {
-            Diag.log("restart failed: \(error)")
+            restartFailures += 1
+            if restartFailures == 1 || restartFailures % 10 == 0 { Diag.log("restart failed (\(restartFailures)): \(error)") }
+            guard restartFailures >= 30 else { return }
             phase = .failed("The microphone stopped: \(error.localizedDescription)")
         }
     }
@@ -607,7 +627,12 @@ final class VoiceSession: ObservableObject {
                         lastText = ""
                         Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters")
                         self.endReason = e.reason.hasPrefix("smart turn") ? "smart turn" : e.reason
-                        if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.awaitingAnswer = self.lastVoiced; self.endOfTurn(words) }
+                        // Words while she thinks or speaks that never counted as the person talking (personSpoke
+                        // moves the phase to hearing) are her own voice through the speaker: in the 16:13 call her
+                        // "Right." came back as "eight" and got a second reply.
+                        if !text.trimmingCharacters(in: .whitespaces).isEmpty, self.phase == .thinking || self.phase == .speaking {
+                            Diag.log("words while \(self.phase == .thinking ? "thinking" : "speaking") ignored (likely echo): \(text.count) characters")
+                        } else if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.awaitingAnswer = self.lastVoiced; self.endOfTurn(words) }
                         else { self.dropDraft("no words"); self.draftTried = false; if self.phase == .hearing { self.phase = .listening } }
                         policy = TurnPolicy(rules)
                         await asr.reset()
@@ -867,20 +892,21 @@ final class VoiceSession: ObservableObject {
         }
     }
 
-    /// After an opener, if the answer has not started by the time it ends, a thinking sound right away and then every
-    /// 2.5 s (twice at most), so the opener does not hang as half a sentence. srijan: an opener that runs into the
-    /// answer is fine; one that stops early is weird.
+    /// After an opener, if the answer has not started when it ends: a longer thinking phrase right away ("let me
+    /// see"), then a slow "hmm" or "umm" every 1.5 s after each one ends (three in all), so the opener never hangs as half a
+    /// sentence. srijan: an opener that runs into the answer is fine; one that stops early is weird. In the 16:13
+    /// call the old 2.5 s spacing left 2.4 s holes.
     private func bridge(after seconds: Double) {
         let turn = turnCount
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(0, seconds - 0.1)))
+            try? await Task.sleep(for: .seconds(max(0, seconds + 0.25)))
             for i in 0..<3 {
                 guard let self, self.turnCount == turn, self.phase == .thinking else { return }
-                if i > 0 {
-                    let f = ["hmm", "umm"].randomElement()!
-                    if let s = VoiceModels.shared.fillers[f] { Diag.log("bridge \(i) after the opener"); self.play(s) }
-                }
-                try? await Task.sleep(for: .seconds(i == 0 ? 0.1 : 2.5))
+                let f = i == 0 ? Bridges.phrases.randomElement()! : ["hmm", "umm"].randomElement()!
+                guard let s = VoiceModels.shared.fillers[f] else { return }
+                Diag.log("bridge \(i + 1) after the opener (\(f))")
+                self.play(s)
+                try? await Task.sleep(for: .seconds(Double(s.count) / 24_000 + 1.5))
             }
         }
     }
@@ -1189,6 +1215,12 @@ enum Diag {
             }
         }
     }
+}
+
+/// What fills the wait after an opener: a longer thinking phrase first, then "hmm" and "umm".
+enum Bridges {
+    static let phrases = ["let me see", "um, so", "hmm, how do I put it", "okay, so"]
+    static let all = phrases
 }
 
 /// What Ellie says the moment a turn ends: "yeah" to a statement, "hmm" to a question. The person asked for it so the

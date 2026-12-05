@@ -67,7 +67,7 @@ enum Openers {
         // A start that shares no word with the frame: "Okay, so" before "Okay so the short answer is" doubles.
         let words = { (s: String) in Set(s.lowercased().split { !$0.isLetter && $0 != "'" }) }
         let fits = starts[kind]!.filter { words($0).isDisjoint(with: words(frame)) }
-        // At least 6 words (about 2.2 s at speed 0.8): Gemini's answer usually comes 2 to 3 s after the turn ends, and
+        // At least 6 words (about 3 to 4 s at speed 0.7 with a pause at each comma): Gemini's answer usually comes 2 to 3 s after the turn ends, and
         // an opener that runs into it sounds fine, while one that stops early leaves half a sentence hanging.
         let count = { (s: String) in s.split(separator: " ").count }
         let long = fits.filter { count($0) + count(frame) >= 6 }
@@ -76,8 +76,9 @@ enum Openers {
         return (start ?? "Hmm,") + " " + joined
     }
 
-    /// Openers are said slower than the answer (Kokoro speed 1.0), so they sound like someone thinking aloud.
-    static let speed: Float = 0.8
+    /// Openers are said slower than the answer (Kokoro speed 1.0), phrase by phrase, so they sound like someone
+    /// thinking aloud. At 0.8 and in one piece they sounded "too hurried, too quick" (srijan, 2026-12-05).
+    static let speed: Float = 0.7
 
     /// The words a carrier adds after the opener, so Kokoro says the opener mid-sentence (rising, unfinished) rather
     /// than as a finished sentence; they are cut off again.

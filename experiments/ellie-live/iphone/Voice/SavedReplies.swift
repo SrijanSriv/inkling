@@ -13,7 +13,7 @@ enum SavedReplies {
 
     nonisolated static func kind(of words: String) -> Kind? {
         var w = words.lowercased().replacingOccurrences(of: #"[^a-z' ]"#, with: " ", options: .regularExpression)
-        w = w.replacingOccurrences(of: #"\b(ellie|elly|ellie's)\b"#, with: " ", options: .regularExpression)
+        w = w.replacingOccurrences(of: #"\b(ellie|elly|ellie's|eli|elle|lee|ely)\b"#, with: " ", options: .regularExpression)
         w = w.split(separator: " ").joined(separator: " ")
         func whole(_ p: String) -> Bool { w.range(of: "^(?:\(p))$", options: .regularExpression) != nil }
         let lead = #"(?:(?:oh|ok|okay|so|um|uh|hey|hi|hello|yeah) )*"#
