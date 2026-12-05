@@ -188,14 +188,28 @@ export function authorized(header: string | undefined, secret: string): boolean 
 }
 
 /** The reply without the opener, if the model repeated it anyway. */
+/**
+ * A spoken reply without the thinking sounds the model put in front ("Hmm... okay,", "Oh, um,"): the phone says its
+ * own opener, and Kokoro turns a lone "Hmm..." into noise ("Ah, shoot", "Huh?" in the 17:54 call, 2026-12-05).
+ * "Okay", "so", "well" and "right" count only with a comma or dots after them, since they can start real sentences.
+ */
+export function withoutFillers(text: string): string {
+  const filler = /^\s*(?:(?:h?mm+|hm+|u+m+|u+h+|uhm+|e+rm*|a+h+|o+h+)\b[\s,.…!?-]*|(?:okay|ok|so|well|right|alright|yeah)\s*(?:,|\.{2,}|…)\s*)/i;
+  let out = text;
+  for (let i = 0; i < 6; i++) { const next = out.replace(filler, ""); if (next === out) break; out = next; }
+  out = out.replace(/\.{3}|…/g, ",").replace(/,\s*,/g, ",");
+  out = out.trim();
+  return out === text || !/\p{L}/u.test(out) ? text : out.charAt(0).toUpperCase() + out.slice(1);
+}
+
 export function afterOpener(reply: string, opener: string): string {
-  if (!opener) return reply;
+  if (!opener) return withoutFillers(reply);
   const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
   const want = words(opener);
   const re = /[\p{L}\p{N}']+/gu;
   let m: RegExpExecArray | null, i = 0, end = 0;
   while (i < want.length && (m = re.exec(reply)) && m[0].toLowerCase() === want[i]) { i++; end = m.index + m[0].length; }
-  return i === want.length ? reply.slice(end).replace(/^[\s,.;:!?-]+/u, "") : reply;
+  return withoutFillers(i === want.length ? reply.slice(end).replace(/^[\s,.;:!?-]+/u, "") : reply);
 }
 
 export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): http.Server {

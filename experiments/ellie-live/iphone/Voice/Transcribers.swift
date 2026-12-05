@@ -29,7 +29,17 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
     private let asr: StreamingEouAsrManager
     private var level: Float = 0.3
     init(_ asr: StreamingEouAsrManager) { self.asr = asr }
-    func process(_ samples: [Float]) async { _ = try? await asr.process(audioBuffer: pcm16k(gained(samples))) }
+    /// Errors were dropped silently before; in the 17:54 call Parakeet then heard nothing for the rest of the call.
+    /// Now a failure is logged and the recognizer starts fresh.
+    private var failures = 0
+    func process(_ samples: [Float]) async {
+        do { _ = try await asr.process(audioBuffer: pcm16k(gained(samples))); failures = 0 }
+        catch {
+            failures += 1
+            if failures == 1 || failures % 20 == 0 { Diag.log("asr parakeet: process failed (\(failures)): \(error)") }
+            await asr.reset()
+        }
+    }
 
     /// Parakeet hears nothing in speech about 11 dB quieter than usual: two whole questions came back empty on a
     /// Bluetooth headset, and the same audio raised 6 to 10 dB transcribed word for word. So the level is evened out

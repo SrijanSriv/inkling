@@ -494,7 +494,7 @@ final class VoiceSession: ObservableObject {
             var policy = TurnPolicy(rules)
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
             var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
-            var tail: [Float] = [], wasSpeaking = false, tentative: Date?
+            var tail: [Float] = [], wasSpeaking = false, tentative: Date?, echoLogged = false
             // For comparing engines in real conversations: when speech began, when the first words showed, when the
             // words last changed.
             let engine = VoiceModels.shared.asrEngine?.rawValue ?? "?"
@@ -517,6 +517,7 @@ final class VoiceSession: ObservableObject {
                     // through the loudspeaker past echo cancellation as loud as a person's, so a barge-in needs
                     // ~320 ms of speech louder than 2.5x her playback; a brief dip doesn't reset the count.
                     if self.phase == .speaking {
+                        if tentative == nil { echoLogged = false }
                         if !wasSpeaking {
                             // Words heard while she was thinking (a filler's echo, the room) don't carry over.
                             policy = TurnPolicy(rules)
@@ -537,7 +538,11 @@ final class VoiceSession: ObservableObject {
                                 chunk.removeAll(keepingCapacity: true)
                                 text = await asr.partial()
                             }
-                            if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                            // Her own last words can still be in the recognizer when she pauses: in the 17:54 call
+                            // "moment" (from her "One moment.") cut off the answer it was waiting for.
+                            if !text.trimmingCharacters(in: .whitespaces).isEmpty, self.onlyHerWords(text) {
+                                if !echoLogged { Diag.log("barge-in words are her own (\(text.count) characters): waiting"); echoLogged = true }
+                            } else if !text.trimmingCharacters(in: .whitespaces).isEmpty {
                                 Diag.log("barge-in confirmed by words after \(Int(Date().timeIntervalSince(since) * 1000)) ms")
                                 tentative = nil
                                 wasSpeaking = false
@@ -1078,7 +1083,7 @@ final class VoiceSession: ObservableObject {
     /// Adds a sentence to the reply being spoken, starting to speak if this is its first.
     private func speakStreamed(_ sentence: String) {
         if sentencesIn == nil { startSpeaking() }
-        for s in Self.sentences(Self.speakable(sentence)) { for c in Self.clauses(s) { sentencesIn?.yield(c) } }
+        for s in Self.sentences(Self.speakable(sentence)) where !Self.onlyFiller(s) { for c in Self.clauses(s) { sentencesIn?.yield(c) } }
     }
 
     private func startSpeaking() {
@@ -1188,6 +1193,23 @@ final class VoiceSession: ObservableObject {
     nonisolated static func speakable(_ text: String) -> String {
         text.replacingOccurrences(of: #"https?://\S+"#, with: "the link in WhatsApp", options: .regularExpression)
             .replacingOccurrences(of: #"[*_`#>]"#, with: "", options: .regularExpression)
+            // Dots after a word split it into a sentence of its own, and Kokoro says a lone "Hmm..." as noise.
+            .replacingOccurrences(of: #"\.{3}|…"#, with: ",", options: .regularExpression)
+    }
+
+    /// A sentence that is only thinking sounds ("Hmm.", "Um, uh."): the app says its own, and Kokoro turns these into
+    /// noise ("Ah, shoot", "Huh?" in the 17:54 call). Never spoken.
+    nonisolated static func onlyFiller(_ sentence: String) -> Bool {
+        sentence.range(of: #"^[\s,.!?…-]*((h?m+|hm+|u+m+|u+h+|a+h+|e+r+m*)[\s,.!?…-]*)+$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Words that are all from what she is saying now: her echo, not the person.
+    private func onlyHerWords(_ heard: String) -> Bool {
+        var said = scheduled.map(\.text)
+        if let last = captions.last(where: { $0.fromEllie }) { said.append(last.text) }
+        let hers = Set(Self.plain(said.joined(separator: " ")).split(separator: " "))
+        let words = Self.plain(heard).split(separator: " ")
+        return !words.isEmpty && words.count <= 3 && words.allSatisfy(hers.contains)
     }
 
     /// A long sentence split at its commas, so the voice starts on the first clause while it makes the rest.
@@ -1257,7 +1279,9 @@ enum Backchannel {
     nonisolated static func isQuestion(_ words: String) -> Bool {
         let t = words.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if t.hasSuffix("?") { return true }
-        let first = t.split(whereSeparator: { !$0.isLetter && $0 != "'" }).first.map(String.init) ?? ""
+        // "okay what do you think..." is a question: lead-ins don't count (17:54 call: it got "Yes.").
+        let lead: Set<String> = ["okay", "ok", "so", "and", "but", "hey", "um", "uh", "then", "alright", "well", "oh", "i", "said", "like", "yeah", "hi", "hello"]
+        let first = t.split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init).first { !lead.contains($0) } ?? ""
         return ["what", "what's", "who", "who's", "where", "where's", "when", "why", "how", "how's", "which", "is", "are", "am",
                 "do", "does", "did", "can", "could", "would", "will", "should", "shall", "may", "have", "has", "was", "were"].contains(first)
     }
