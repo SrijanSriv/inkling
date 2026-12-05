@@ -11,14 +11,20 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `d4b625c`, installed 2026-12-05 at srijan's request (before it, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `7107b8b`, installed 2026-12-05 at srijan's request (before it, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), and a slow draft racing the turn's own request (#26). Fixes waiting for the next install go in the list below.
 
-### In the installed build (d4b625c)
+### In the installed build (7107b8b)
+
+- After the 17:01 call (opener "blazing fast", answer "in normal tone"): the opener keeps Kokoro's own commas at
+  speed 0.8 and is cut at the end of its last word; the answer's first sentence is synthesized together with the
+  opener at 0.9 and cut from the space after it (`VoiceModels.continuation`), so the intonation carries on and the
+  join has no silence. srijan picked this by ear from `results/opener-flow-choices-2026-12-05.m4a` (local). It
+  replaces the two items below about commas. Fillers cached in `fillers-v5-af_heart`.
 
 - After the 16:53 call (the pauses at commas made openers "very choppy"): openers, fillers and bridges are said
   with their commas taken out, in one breath at Kokoro speed 0.75; captions and the text the backend repeats keep
