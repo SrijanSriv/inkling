@@ -264,6 +264,7 @@ final class VoiceSession: ObservableObject {
     private var heardBeforeCut: String?  // what the person heard of the last reply before cutting in, sent once
     private var awaitingFirstAudio: Date?     // end of the person's speech, until the reply's first audio plays
     private var awaitingAnswer: Date?        // end of the person's speech, until the answer's own first audio
+    private var turnId = ""                   // the requestId of the turn being answered, on every stage line in diag.log
     private var draftNote = ""                // what happened to this turn's draft, for the logs
     private var started = Date()
     private var turnCount = 0
@@ -780,6 +781,7 @@ final class VoiceSession: ObservableObject {
         request = Task { [weak self] in
             guard let settings = self?.settings else { return }
             do {
+                self?.turnId = requestId
                 Diag.log("asking \(requestId) (\(words.count) characters)")
                 // The reply is spoken as it streams in: each finished sentence goes to the voice at once.
                 var buffer = "", caption: UUID?, streamed: [String] = []
@@ -792,7 +794,7 @@ final class VoiceSession: ObservableObject {
                 }) { [weak self] delta in
                     guard let self, !Task.isCancelled, self.phase == .thinking || self.phase == .speaking else { return }
                     if caption == nil {
-                        Diag.log("first words after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
+                        Diag.log("first words \(requestId) after \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
                         let c = Caption(fromEllie: true, text: "")
                         caption = c.id
                         self.captions.append(c)
@@ -1036,7 +1038,7 @@ final class VoiceSession: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let made = Date()
                 guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) else { continue }
-                if first { first = false; Diag.log("voice: first piece made in \(Int(Date().timeIntervalSince(made) * 1000)) ms (\(sentence.count) characters)") }
+                if first { first = false; Diag.log("voice: first piece \(self?.turnId ?? "") made in \(Int(Date().timeIntervalSince(made) * 1000)) ms (\(sentence.count) characters)") }
                 let samples = r.samples
                 guard let self, !Task.isCancelled else { return }
                 self.play(samples, text: sentence)
@@ -1084,12 +1086,12 @@ final class VoiceSession: ObservableObject {
         if let since = awaitingFirstAudio, !text.isEmpty {
             // Approximate: the buffer starts (start - now) samples from now.
             let lead = Double(start - now) / 24_000
-            Diag.log("first reply audio \(Int((Date().timeIntervalSince(since) + lead) * 1000)) ms after the end of speech")
+            Diag.log("first reply audio \(turnId) \(Int((Date().timeIntervalSince(since) + lead) * 1000)) ms after the end of speech")
             awaitingFirstAudio = nil
         }
         if let since = awaitingAnswer, !text.isEmpty {
             let lead = Double(start - now) / 24_000
-            Diag.log("answer audio \(Int((Date().timeIntervalSince(since) + lead) * 1000)) ms after the end of speech (\(endReason); \(draftNote))")
+            Diag.log("answer audio \(turnId) \(Int((Date().timeIntervalSince(since) + lead) * 1000)) ms after the end of speech (\(endReason); \(draftNote))")
             awaitingAnswer = nil
         }
         if phase == .speaking { level = loud }
