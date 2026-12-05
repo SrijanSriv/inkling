@@ -11,13 +11,14 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `5aa8e8d`, installed 2026-12-05 at srijan's request (srijan unfroze the version for
+The installed build is commit `75e79bd`, installed 2026-12-05 at srijan's request (before it, `5aa8e8d` ; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
-gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21). Fixes waiting for the next install go in the list below.
+gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
+sentences, drafts and saved turns (#23). Fixes waiting for the next install go in the list below.
 
-### In the installed build (5aa8e8d)
+### In the installed build (75e79bd)
 
 
 - Speech recognition setting: Parakeet (default) or Apple's on-device SpeechTranscriber (iOS 26, volatile results,
@@ -78,6 +79,18 @@ gemini-3.1-flash-lite for voice turns (#18), and a second model request when the
   unfinished; one not ready yet is made on the spot (5aa8e8d). Note: the 8f341b7 install failed
   without notice (`devicectl` printed an error and still launched the old build); check for "openers ready" in
   `diag.log` after an install.
+
+- In Ellie mode, the first sentences of an answer are spoken as the Pi writes them, instead of after the whole
+  reply (#23); the phone then says only the part of the reply it has not said (75e79bd).
+- Drafts (docs/ellie-live/speculation-audit.md, steps B and D): at a soft end (Smart Turn 0.3 or more, no hanging
+  word) the phone asks the Pi to start the answer while the person may still be talking. One per turn, on odd turns
+  only so the logs compare with and without, within 12 requests a minute shared with real turns, and none for 5
+  minutes after a rate limit. The Pi uses a draft only if the words, opener and context match. The 0.3 threshold is
+  a starting value: the offline replay on recorded turns (step B) was not run; the logs measure it instead
+  ("draft … fired", "dropped", "draft sent", "answer audio … (smart turn; draft sent)").
+- Saved replies (`SavedReplies.swift`): a whole turn of small talk (hi, how are you, can you hear me, thanks, bye)
+  gets a ready reply at once, and "what time is it" and "what's the date" come from the phone's clock. The Pi
+  records the turn without a model call (#23) (75e79bd).
 
 ### Waiting for the next install
 
