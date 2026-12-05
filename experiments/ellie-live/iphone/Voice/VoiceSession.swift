@@ -80,14 +80,18 @@ final class VoiceModels: ObservableObject {
     }
     static let voice = "af_heart"
 
-    /// An opener's audio: said inside a longer sentence, slower than the answer, then cut out, so it sounds unfinished
-    /// and thoughtful rather than final.
-    /// Said in one piece (one intonation), cut out of the carrier sentence, with a pause added at each comma.
+    /// An opener's audio, said inside a longer sentence (so it sounds unfinished) and slower than the answer. Said in one breath: one piece (one intonation), no commas, cut out of the carrier sentence. Commas made it
+    /// choppy: phrase by phrase "like you're having an aneurysm", and with pauses put in at commas "very choppy"
+    /// (srijan, 2026-12-05). The text keeps its commas for captions and for the backend to repeat.
     static func opener(_ text: String, _ tts: KokoroAneManager, speed: Float = Openers.speed) async throws -> [Float] {
-        // "Hmmm" is said longer and more like a hum than "Hmm"; the text (which the backend repeats) keeps "Hmm".
+        // "Hmmm" is said longer and more like a hum than "Hmm"; the text keeps "Hmm".
         let said = text.replacingOccurrences(of: #"\b([Hh])mm\b"#, with: "$1mmm", options: .regularExpression)
+            .replacingOccurrences(of: ",", with: "")
         let r = try await tts.synthesizeDetailed(text: said + Openers.carrier, voice: voice, speed: speed)
-        return Openers.paced(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16)
+        let cut = Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16)
+        // Kokoro starts with about 0.4 s of silence: keep 30 ms of it, so the opener starts sooner.
+        let first = cut.firstIndex { abs($0) > 0.01 } ?? 0
+        return Array(cut[max(0, first - 720)...])
     }
     enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
     struct Step: Identifiable { let id: String; var title: String; var state: StepState }
@@ -204,7 +208,7 @@ final class VoiceModels: ObservableObject {
         let t = KokoroAneManager(version: .v3)
         try await t.initialize(preloadVoices: [Self.voice])
         // Fillers are the same audio every run: synthesize once, then read them from disk.
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-paced-\(Self.voice)")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-breath-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for f in FillerPicker.fillers + Backchannel.all + Bridges.all {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
