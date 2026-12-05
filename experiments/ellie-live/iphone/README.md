@@ -11,7 +11,7 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `75e79bd`, installed 2026-12-05 at srijan's request (before it, `5aa8e8d` ; srijan unfroze the version for
+The installed build is commit `75e79bd`, installed 2026-12-05 at srijan's request (before it, `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
