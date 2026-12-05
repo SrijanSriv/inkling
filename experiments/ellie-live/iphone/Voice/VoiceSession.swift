@@ -159,15 +159,15 @@ final class VoiceModels: ObservableObject {
         let t = KokoroAneManager(version: .v3)
         try await t.initialize(preloadVoices: [Self.voice])
         // Fillers are the same audio every run: synthesize once, then read them from disk.
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-trail-\(Self.voice)")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for f in FillerPicker.fillers + Backchannel.all {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
             if let d = try? Data(contentsOf: file), !d.isEmpty {
                 fillers[f] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
             } else {
-                // Shaped to trail off, so "yeah" and "hmm" sound like the start of a reply, not a one-word sentence.
-                let samples = Trail.apply(try await t.synthesizeDetailed(text: f, voice: Self.voice).samples)
+                // Plain Kokoro: the trailing-off shape (Trail.swift) sounded harsh, "like you're coughing" (srijan).
+                let samples = try await t.synthesizeDetailed(text: f, voice: Self.voice).samples
                 fillers[f] = samples
                 try? samples.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: file)
             }
