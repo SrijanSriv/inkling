@@ -268,6 +268,8 @@ final class VoiceSession: ObservableObject {
     private var draftNote = ""                // what happened to this turn's draft, for the logs
     private var started = Date()
     private var turnCount = 0
+    private var voiceSpeed: Float = 1           // Kokoro's speed, following the person's speaking rate (matchedSpeed in Turn.swift)
+    private var lastSynth = Date.distantPast  // the voice's last use: after a long idle it is warmed while the person talks
     private var endReason = ""                // how the turn being answered ended (smart turn, silence ceiling), for the logs
 
     /// A draft of Ellie's answer started while the person may still be finishing (docs/ellie-live/speculation-audit.md).
@@ -600,7 +602,7 @@ final class VoiceSession: ObservableObject {
                         self.personSpoke()
                     }
                     if speech { self.lastVoiced = Date(); if speechBegan == nil { speechBegan = Date() } }
-                    if self.phase == .listening && speechRun >= 6 { self.phase = .hearing }  // ~200 ms: a click is not a voice
+                    if self.phase == .listening && speechRun >= 6 { self.phase = .hearing; self.warmVoice() }  // ~200 ms: a click is not a voice
                     let prob = policy.wantsCheck && !speech ? try? st.probability(ring[...]) : nil
                     let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
                     let event = policy.frame(speech: speech, ms: 32, prob: prob, transcript: text)
@@ -627,6 +629,12 @@ final class VoiceSession: ObservableObject {
                         let silence = Int(Date().timeIntervalSince(self.lastVoiced) * 1000)
                         if text != lastText { textChanged = Date() }
                         Diag.log("asr \(engine): words last changed \(Int(textChanged.timeIntervalSince(self.lastVoiced) * 1000)) ms after end of speech")
+                        if let b = speechBegan {
+                            let n = text.split(separator: " ").count
+                            let secs = self.lastVoiced.timeIntervalSince(b)
+                            self.voiceSpeed = matchedSpeed(words: n, seconds: secs, previous: self.voiceSpeed)
+                            Diag.log(String(format: "speaking rate %.1f words/s over %.1f s; voice speed %.2f", Double(n) / max(secs, 0.1), secs, self.voiceSpeed))
+                        }
                         speechBegan = nil
                         firstWordsLogged = false
                         lastText = ""
@@ -1038,6 +1046,8 @@ final class VoiceSession: ObservableObject {
         phase = .speaking
         heard = []
         speakingCaption = captions.last(where: { $0.fromEllie })?.id
+        let speed = voiceSpeed, idle = Int(Date().timeIntervalSince(lastSynth))
+        lastSynth = Date()
         speech = Task { [weak self] in
             // The voice may still be loading on the first turn.
             guard let tts = await VoiceModels.shared.voice() else { return }
@@ -1045,8 +1055,9 @@ final class VoiceSession: ObservableObject {
             for await sentence in stream {
                 guard !Task.isCancelled else { return }
                 let made = Date()
-                guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice) else { continue }
-                if first { first = false; Diag.log("voice: first piece \(self?.turnId ?? "") made in \(Int(Date().timeIntervalSince(made) * 1000)) ms (\(sentence.count) characters)") }
+                guard let r = try? await tts.synthesizeDetailed(text: sentence, voice: VoiceModels.voice, speed: speed) else { continue }
+                self?.lastSynth = Date()
+                if first { first = false; Diag.log("voice: first piece \(self?.turnId ?? "") made in \(Int(Date().timeIntervalSince(made) * 1000)) ms (\(sentence.count) characters, speed \(String(format: "%.2f", speed)), idle \(idle) s)") }
                 let samples = r.samples
                 guard let self, !Task.isCancelled else { return }
                 self.play(samples, text: sentence)
@@ -1055,6 +1066,19 @@ final class VoiceSession: ObservableObject {
         Task { [weak self] in
             await self?.speech?.value
             self?.finishIfDone()
+        }
+    }
+
+    /// After a long idle the voice model may have gone cold: make a throwaway word while the person is still
+    /// talking, so the answer's first piece doesn't pay for it.
+    private func warmVoice() {
+        guard Date().timeIntervalSince(lastSynth) > 30 else { return }
+        lastSynth = Date()
+        Task {
+            guard let tts = await VoiceModels.shared.voice() else { return }
+            let t = Date()
+            _ = try? await tts.synthesizeDetailed(text: "Okay.", voice: VoiceModels.voice)
+            Diag.log("voice: warmed in \(Int(Date().timeIntervalSince(t) * 1000)) ms")
         }
     }
 

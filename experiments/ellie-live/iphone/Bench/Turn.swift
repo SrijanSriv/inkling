@@ -32,6 +32,15 @@ func startsWithStop(_ transcript: String) -> Bool {
     return stopWords.contains(first) || (words.count > 1 && stopWords.contains(first + " " + words[1]))
 }
 
+/// Kokoro's speed for the next answer, following how fast the person talks (about 2.6 words a second counts as
+/// normal), at half strength and within 0.92-1.08 so the voice never sounds rushed or dragged. Short turns keep
+/// the previous speed; each new turn moves it halfway.
+func matchedSpeed(words: Int, seconds: Double, previous: Float) -> Float {
+    guard words >= 5, seconds >= 1.5 else { return previous }
+    let target = min(1.08, max(0.92, Float(1 + 0.5 * (Double(words) / seconds / 2.6 - 1))))
+    return (previous + target) / 2
+}
+
 /// nil: no transcript vote. Empty after speech: the recognizer has not caught up, so the sentence counts as open.
 func hanging(_ transcript: String?) -> Bool {
     guard let transcript else { return false }
