@@ -27,8 +27,25 @@ enum AsrEngine: String, CaseIterable {
 
 final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
     private let asr: StreamingEouAsrManager
+    private var level: Float = 0.3
     init(_ asr: StreamingEouAsrManager) { self.asr = asr }
-    func process(_ samples: [Float]) async { _ = try? await asr.process(audioBuffer: pcm16k(samples)) }
+    func process(_ samples: [Float]) async { _ = try? await asr.process(audioBuffer: pcm16k(gained(samples))) }
+
+    /// Parakeet hears nothing in speech about 11 dB quieter than usual: two whole questions came back empty on a
+    /// Bluetooth headset, and the same audio raised 6 to 10 dB transcribed word for word. So the level is evened out
+    /// first: a slow gain (1x to 6x) that brings voice peaks up to about 0.35. Near-silence doesn't move it.
+    private func gained(_ x: [Float]) -> [Float] {
+        var out: [Float] = []
+        out.reserveCapacity(x.count)
+        for j in stride(from: 0, to: x.count, by: 512) {
+            let f = x[j..<min(j + 512, x.count)]
+            let peak = f.reduce(0) { max($0, abs($1)) }
+            if peak > 0.02 { level = 0.8 * level + 0.2 * peak }
+            let g = min(6, max(1, 0.35 / level))
+            out += f.map { max(-1, min(1, $0 * g)) }
+        }
+        return out
+    }
     func partial() async -> String { await asr.getPartialTranscript() }
     func reset() async { await asr.reset() }
     func finish(seconds: Double) async -> String { await partial() }
