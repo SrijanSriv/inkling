@@ -9,7 +9,7 @@ import { configureLinkWorkflow, linkWorkflowTools } from "./link-workflow.js";
 import { rawMusicReply, missingMusicDetails } from "./music-replies.js";
 import { codingEnabled, codingQuestions, codingTools, controlCoding } from "./coding.js";
 import OpenAI from "openai";
-import { media, responses, tuned } from "./ai.js";
+import { hedgedStream, media, responses, tuned } from "./ai.js";
 import { endTurn, generation, startTurn, tool as trackTool, track, type Turn } from "./analytics.js";
 import { openLink } from "./browse.js";
 import { callCalendarTool, calendarTools, describeEvent, findEvent, resolveEvent } from "./calendar.js";
@@ -1074,7 +1074,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
     : "";
   const phoneInstructions = phoneTurn ? "\nThis is an authenticated personal telephone conversation. Use the owner's usual context and the offered voice-safe tools. Audio never approves sending, invitations, payments, account changes or another call. Such requests need a later typed WhatsApp request. Speak short natural answers. Previous generated phone answers may have been interrupted before they were heard." : "";
   fullSystem += phoneInstructions;
-  let system = compactVoice ? voiceInstructions(user, memory, phoneTurn ? "phone" : "room") + phoneInstructions : fullSystem + callingInstructions;
+  let system = compactVoice ? voiceInstructions(user, memory, phoneTurn ? "phone" : voiceAppTurn ? "app" : "room") + phoneInstructions : fullSystem + callingInstructions;
   let expandedVoiceTools = false;
   let voiceDraft = compactVoice && !microphoneIncomplete && !voiceTask(batch.map(m=>m.text).join("\n"));
 
@@ -1155,7 +1155,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       if(step>0||!voiceDraft||microphoneIncomplete)preparation?.invalidate();
       const modelStarted = Date.now();
       const requestTools = finishWithoutTools || voiceDraft ? [] : tools;
-      const stream = responses().stream({
+      const request = (signal?: AbortSignal) => responses().stream({
         model,
         instructions: system + (microphoneIncomplete ? VOICE_COVERAGE_RULE : voiceDraft ? VOICE_DRAFT_RULE : "") + (finishWithoutTools ? "\nFinish with the actual results already returned this turn. No tools are available in this final-answer step. Don't promise a later answer or include internal tool notes." : ""),
         input,
@@ -1165,7 +1165,11 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
         ...tuned(microphoneTurn && config.micEffort ? config.micEffort : config.effort,
           { carry: true, sources: true, cacheKey: `inkling-${chat.id}`, terse: true,
             compatibleReasoning: microphoneTurn && !!config.micEffort }),
-      }, phoneControl ? { signal: phoneControl.signal } : undefined);
+      }, signal ? { signal } : undefined);
+      // Voice-app turns wait on the model's slow tail, so a silent first request gets a twin (INKLING_LIVE_HEDGE_MS).
+      const stream = voiceAppTurn && config.liveHedgeMs > 0
+        ? hedgedStream(request, config.liveHedgeMs, phoneControl?.signal)
+        : request(phoneControl?.signal);
       // Streaming shows the moment a search or tool starts, so the acknowledgement lands within a second or two.
       stream.on("response.output_item.added", ({ item }) => {
         if(item.type==="function_call"||item.type==="web_search_call")preparation?.invalidate();

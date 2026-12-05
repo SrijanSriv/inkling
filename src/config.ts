@@ -38,6 +38,8 @@ export const config = {
   liveTimeoutMs: Number(process.env.INKLING_LIVE_TIMEOUT_MS ?? 120_000),
   /** The model for the voice app's turns only (direct and ellie mode); WhatsApp keeps INKLING_MODEL. */
   liveModel: process.env.INKLING_LIVE_MODEL || undefined,
+  /** Voice-app turns only: send a second identical model request when the first is silent this long (0 = never). */
+  liveHedgeMs: Number(process.env.INKLING_LIVE_HEDGE_MS ?? 0),
   whisperSecret: process.env.INKLING_WHISPER_SECRET || undefined,
   micSource: process.env.INKLING_MIC_SOURCE || undefined,
   micWarmInput: process.env.INKLING_MIC_WARM_INPUT === "true",
