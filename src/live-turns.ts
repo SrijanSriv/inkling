@@ -137,6 +137,17 @@ export function authorized(header: string | undefined, secret: string): boolean 
   return timingSafeEqual(given, createHash("sha256").update(secret).digest()) && !!header?.startsWith("Bearer ");
 }
 
+/** The reply without the opener, if the model repeated it anyway. */
+export function afterOpener(reply: string, opener: string): string {
+  if (!opener) return reply;
+  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+  const want = words(opener);
+  const re = /[\p{L}\p{N}']+/gu;
+  let m: RegExpExecArray | null, i = 0, end = 0;
+  while (i < want.length && (m = re.exec(reply)) && m[0].toLowerCase() === want[i]) { i++; end = m.index + m[0].length; }
+  return i === want.length ? reply.slice(end).replace(/^[\s,.;:!?-]+/u, "") : reply;
+}
+
 export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): http.Server {
   const send = (res: http.ServerResponse, status: number, data: unknown) => {
     if (!res.headersSent) res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
@@ -146,7 +157,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (req.method !== "POST" || req.url !== "/v1/turn") return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
     const arrived = Date.now();
-    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown; heard?: unknown };
+    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown; heard?: unknown; opener?: unknown };
     try {
       let raw = "";
       for await (const chunk of req) {
@@ -157,7 +168,13 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     } catch {
       return send(res, 400, { error: "expected JSON {requestId, text} under 64 KB" });
     }
-    const { requestId, text } = body;
+    const { requestId } = body;
+    // The frontend may already have said the first words of the reply (an opener, so the person hears something at
+    // once): the model writes only what comes next, and a repeated opener is cut off its reply.
+    const opener = typeof body.opener === "string" ? body.opener.replace(/[()"\n]/g, "").trim().slice(0, 120) : "";
+    const text = typeof body.text === "string" && opener
+      ? `(You already began your spoken reply out loud with: "${opener}". Reply with only the words that come next, so the two read as one natural reply; do not repeat or contradict them.) ${body.text.trim()}`
+      : body.text;
     if (typeof requestId !== "string" || !/^[\w@.:-]{1,120}$/.test(requestId) || typeof text !== "string" || !text.trim() || text.length > 4000) {
       return send(res, 400, { error: "requestId (1-120 of letters, digits, _@.:-) and text (1-4000 characters) are required" });
     }
@@ -174,7 +191,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
         res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
         const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
         try {
-          line({ reply: await directReply(text.trim(), history, stop.signal, delta => { firstText(); line({ delta }); }) });
+          line({ reply: afterOpener(await directReply(text.trim(), history, stop.signal, delta => { firstText(); line({ delta }); }), opener) });
           outcome = "replied";
         } catch (err) {
           if (stop.signal.aborted) return;
@@ -185,7 +202,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
         return res.end();
       }
       try {
-        const reply = await directReply(text.trim(), history, stop.signal);
+        const reply = afterOpener(await directReply(text.trim(), history, stop.signal), opener);
         outcome = "replied";
         return send(res, 200, { reply });
       } catch (err) {
@@ -233,7 +250,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       statuses.set(id, { said: new Set(), send: status => line({ status }) });
     }
     try {
-      const text = await reply;
+      const text = afterOpener(await reply, opener);
       done = true;
       if (body.stream === true) { line({ reply: text }); res.end(); } else send(res, 200, { reply: text });
     } catch (err) {
