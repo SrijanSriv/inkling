@@ -4,6 +4,7 @@
 // also lands in the owner's WhatsApp chat as usual, which is where any draft preview and its typed yes live.
 // Off unless INKLING_LIVE_SECRET is set. Listens only on loopback or a Tailscale address, never the public server.
 import http from "node:http";
+import type OpenAI from "openai";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
@@ -19,7 +20,12 @@ export type LiveDeps = {
   submit: (id: string, text: string) => boolean;
   /** Take a turn out of the queue if it has not started; true when it was removed. */
   withdraw: (id: string) => boolean;
+  /** Start the conversation-only first step of the owner's turn for these words, outside the queue (a draft). */
+  draft: (text: string, signal: AbortSignal) => Draft | undefined;
+  /** Save a turn the frontend already answered with a saved reply to the owner's history; false with no owner. */
+  record: (text: string, reply: string) => boolean;
 };
+export type Draft = { key: string; response: Promise<OpenAI.Responses.Response> };
 
 type Line = { who: "person" | "ellie"; text: string };
 
@@ -74,7 +80,7 @@ function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "tim
     firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
 }
 // A spoken status while a tool runs, so the voice app is not silent: it names what has started, never a result.
-const statuses = new Map<string, { said: Set<string>; send: (line: string) => void }>();
+const statuses = new Map<string, { said: Set<string>; send: (line: unknown) => void; opener: string; streamed: boolean }>();
 const STATUS: [RegExp, string][] = [
   // Each line names the tool's own action: a calendar question once spoke "Sorting out the reminder." because the
   // model looked at reminders first.
@@ -92,7 +98,39 @@ export function liveStatus(id: string | undefined, tool: string): void {
   const line = STATUS.find(([re]) => re.test(tool))?.[1] ?? "One moment.";
   if (s.said.has(line)) return;
   s.said.add(line);
-  s.send(line);
+  s.send({ status: line });
+}
+
+/** Called by the agent with each finished sentence of a reply's conversation-only step, which the phone speaks at
+ * once. The final {reply} still follows; the phone speaks only what it has not said. */
+export function liveDelta(id: string | undefined, sentence: string): void {
+  const s = id ? statuses.get(id) : undefined;
+  if (!s) return;
+  const text = s.streamed ? sentence : afterOpener(sentence, s.opener);
+  s.streamed = true;
+  if (text) s.send({ delta: text });
+}
+
+// Drafts the phone started while the person was still talking: kept 30 s, handed to the turn that names them.
+const DRAFT_MS = 30_000;
+const drafts = new Map<string, { said: string; draft: Draft; at: number }>();
+const attached = new Map<string, Draft>();
+/** The draft handed to this queued turn, if any; taken once. respond() still checks it matches its own context. */
+export function liveDraft(id: string | undefined): Draft | undefined {
+  const d = id ? attached.get(id) : undefined;
+  if (d) attached.delete(id!);
+  return d;
+}
+
+/** What the turn says to Ellie: the person's words with the frontend's notes (an opener already said, what was heard
+ * of an interrupted reply). Drafts and turns build it the same way, so a draft's words match its turn's. */
+function spoken(text: string, opener: string, heard: string | undefined): string {
+  const body = opener
+    ? `(You already began your spoken reply out loud with: "${opener}". Reply with only the words that come next, so the two read as one natural reply; do not repeat or contradict them.) ${text.trim()}`
+    : text.trim();
+  return heard !== undefined
+    ? `(They interrupted your last spoken reply${heard ? `; they heard only: "${heard.replaceAll('"', "'")}"` : " before you said anything"}. Stop and answer what they say now.) ${body}`
+    : body;
 }
 
 /** Called by the queue when a live turn's model work starts, so queue wait and answer time are told apart. */
@@ -154,10 +192,11 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
   };
   return http.createServer(async (req, res) => {
     if (!privateAddress(req.socket.remoteAddress ?? "")) return send(res, 403, { error: "forbidden" });
-    if (req.method !== "POST" || req.url !== "/v1/turn") return send(res, 404, { error: "not found" });
+    if (req.method !== "POST" || (req.url !== "/v1/turn" && req.url !== "/v1/draft")) return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
     const arrived = Date.now();
-    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown; heard?: unknown; opener?: unknown };
+    let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown; heard?: unknown; opener?: unknown;
+      draftId?: unknown; spoken?: unknown };
     try {
       let raw = "";
       for await (const chunk of req) {
@@ -172,11 +211,41 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     // The frontend may already have said the first words of the reply (an opener, so the person hears something at
     // once): the model writes only what comes next, and a repeated opener is cut off its reply.
     const opener = typeof body.opener === "string" ? body.opener.replace(/[()"\n]/g, "").trim().slice(0, 120) : "";
-    const text = typeof body.text === "string" && opener
-      ? `(You already began your spoken reply out loud with: "${opener}". Reply with only the words that come next, so the two read as one natural reply; do not repeat or contradict them.) ${body.text.trim()}`
-      : body.text;
+    const text = typeof body.text === "string" && opener ? spoken(body.text, opener, undefined) : body.text;
     if (typeof requestId !== "string" || !/^[\w@.:-]{1,120}$/.test(requestId) || typeof text !== "string" || !text.trim() || text.length > 4000) {
       return send(res, 400, { error: "requestId (1-120 of letters, digits, _@.:-) and text (1-4000 characters) are required" });
+    }
+    // The frontend says how much of the last spoken reply was heard before the person cut in, so Ellie knows she
+    // was stopped and what they missed. Her own words, from the owner's authenticated app.
+    const heard = typeof body.heard === "string" ? body.heard.trim().slice(0, 1000) : undefined;
+    const said = spoken(body.text as string, opener, heard);
+    if (req.url === "/v1/draft") {
+      // A speculative first step for words the person may not have finished (requestId is the draft's id). It runs
+      // outside the queue, writes nothing, and stops when the frontend goes away before it is used.
+      if (!deps.available()) return send(res, 503, { error: "Ellie's WhatsApp is not connected right now" });
+      const now = Date.now();
+      for (const [k, d] of drafts) if (now - d.at > DRAFT_MS) drafts.delete(k);
+      if (drafts.has(requestId)) return send(res, 409, { error: "this draft id is in use" });
+      const stop = new AbortController();
+      const draft = deps.draft(said, stop.signal);
+      if (!draft) return send(res, 200, { drafted: false });
+      drafts.set(requestId, { said, draft, at: now });
+      let claimed = false, finished = false;
+      res.on("close", () => {
+        claimed = !drafts.has(requestId);
+        if (!finished && !claimed) { stop.abort(); drafts.delete(requestId); }
+      });
+      const ok = await draft.response.then(() => true, () => false);
+      finished = true;
+      log.info({ ok, ms: Date.now() - now }, "live draft finished");
+      return send(res, 200, { drafted: ok });
+    }
+    if (typeof body.spoken === "string" && body.spoken.trim()) {
+      // The frontend already answered with a saved reply (a greeting, thanks); keep the turn in the history.
+      const reply = body.spoken.trim().slice(0, 1000);
+      if (!deps.record(said, reply)) return send(res, 503, { error: "no owner is configured" });
+      log.info({ requestId }, "live saved reply recorded");
+      return send(res, 200, { reply });
     }
     if (body.mode === "direct") {
       const history = parseHistory(body.history);
@@ -218,13 +287,13 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     const id = messageId();
     timings.set(id, { requestId, mode: "ellie", at: arrived });
     const reply = new Promise<string>((resolve, reject) => waiting.set(id, { resolve, reject }));
-    // The frontend says how much of the last spoken reply was heard before the person cut in, so Ellie knows she
-    // was stopped and what they missed. Her own words, from the owner's authenticated app.
-    const heard = typeof body.heard === "string" ? body.heard.trim().slice(0, 1000) : undefined;
-    const said = heard !== undefined
-      ? `(They interrupted your last spoken reply${heard ? `; they heard only: "${heard.replaceAll('"', "'")}"` : " before you said anything"}. Stop and answer what they say now.) ${text.trim()}`
-      : text.trim();
+    // A draft for these exact words goes with the turn; respond() uses it only if the context still matches.
+    const named = typeof body.draftId === "string" ? drafts.get(body.draftId) : undefined;
+    if (named) drafts.delete(body.draftId as string);
+    if (named && named.said === said && Date.now() - named.at <= DRAFT_MS) attached.set(id, named.draft);
+    log.info({ requestId, draft: typeof body.draftId === "string" ? named ? named.said === said ? "same words" : "different words" : "gone" : "none" }, "live turn");
     if (!deps.submit(id, said)) {
+      attached.delete(id);
       waiting.delete(id);
       timings.delete(id);
       return send(res, 503, { error: "no owner is configured" });
@@ -247,7 +316,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
     if (body.stream === true) {
       res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
-      statuses.set(id, { said: new Set(), send: status => line({ status }) });
+      statuses.set(id, { said: new Set(), send: line, opener, streamed: false });
     }
     try {
       const text = afterOpener(await reply, opener);
@@ -260,6 +329,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       else send(res, message.startsWith("No reply within") ? 504 : 502, { error: message });
     } finally {
       statuses.delete(id);
+      attached.delete(id);
       clearTimeout(timer);
       active.delete(requestId);
     }
