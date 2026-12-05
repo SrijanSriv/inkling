@@ -30,10 +30,12 @@ enum Openers {
     /// Thinking sounds that start an opener, said in the same breath as its frame (srijan heard a separate "yeah"
     /// before an opener as a gap: they are one phrase now).
     static let starts: [Kind: [String]] = [
-        .fact: ["Hmm,", "Hmm, okay,", "Ooh, okay,", "Hmm, let me think,", "Okay, hmm,", "Hmm, okay, let me think,"],
-        .yesNo: ["Hmm,", "Hmm, well,", "Ooh,", "Okay, hmm,", "Hmm, let me think,", "Hmm, okay, let me think,"],
-        .opinion: ["Hmm,", "Ooh, that's a good one,", "Hmm, okay,", "Well, hmm,", "Ooh, okay,", "Hmm, that's a good question,"],
-        .sharing: ["Oh,", "Ah,", "Oh, okay,", "Hmm,", "Ahh, okay,", "Oh, okay, hmm,", "Ahh, hmm, okay,"],
+        // One thinking sound, at most one word after it: stacked ones ("Oh, okay, hmm,") sounded like a stutter in the
+        // 16:34 call.
+        .fact: ["Hmm,", "Hmm, okay,", "Oh, okay,", "Hmm, let me think,", "Um, let me think,", "Okay, so,"],
+        .yesNo: ["Hmm,", "Hmm, well,", "Oh,", "Um, well,", "Hmm, let me think,", "Well,"],
+        .opinion: ["Hmm,", "Oh, that's a good one,", "Hmm, okay,", "Well,", "Oh, okay,", "Hmm, that's a good question,"],
+        .sharing: ["Oh,", "Ah,", "Oh, okay,", "Hmm,", "Ah, okay,", "Okay, so,"],
     ]
 
     // Spoken-English frames: srijan's own ("honestly, I think", "I think what I'd do is", "so yeah"), common
@@ -76,9 +78,10 @@ enum Openers {
         return (start ?? "Hmm,") + " " + joined
     }
 
-    /// Openers are said slower than the answer (Kokoro speed 1.0), phrase by phrase, so they sound like someone
-    /// thinking aloud. At 0.8 and in one piece they sounded "too hurried, too quick" (srijan, 2026-12-05).
-    static let speed: Float = 0.7
+    /// Openers are said slower than the answer (Kokoro speed 1.0), in one piece with a pause added at each comma
+    /// (`paced`), so they sound like someone thinking aloud. At 0.8 with no pauses they sounded "too hurried, too
+    /// quick"; phrase by phrase they sounded "like you're having an aneurysm" (srijan, 2026-12-05).
+    static let speed: Float = 0.75
 
     /// The words a carrier adds after the opener, so Kokoro says the opener mid-sentence (rising, unfinished) rather
     /// than as a finished sentence; they are cut off again.
@@ -101,5 +104,33 @@ enum Openers {
         let fade = min(out.count, rate * fadeMs / 1000)
         for i in 0..<fade { out[out.count - fade + i] *= Float(fade - i) / Float(fade) }
         return out
+    }
+}
+
+extension Openers {
+    /// The opener cut out of its carrier sentence, with a pause added at each comma inside it. Kokoro gives a comma one
+    /// frame (about 12 ms), so "Hmm, okay, let me think," ran together; said phrase by phrase instead, each short word
+    /// lost its shape ("hmm" heard as "I'm") and the pitch restarted at every comma (16:34 call, 2026-12-05).
+    nonisolated static func paced(samples: [Float], ids: [Int32], durations: [Int32], words: Int, space: Int32, comma: Int32 = 3, pauseMs: Int = 280, rate: Int = 24_000) -> [Float] {
+        let cutOut = cut(samples: samples, ids: ids, durations: durations, words: words, space: space)
+        let total = durations.reduce(0) { $0 + Int($1) }
+        guard total > 0, ids.count == durations.count else { return cutOut }
+        let perFrame = Double(samples.count) / Double(total)
+        var at: [Int] = [], frames = 0
+        for (id, d) in zip(ids, durations) {
+            frames += Int(d)
+            if id == comma { at.append(Int(Double(frames) * perFrame)) }
+        }
+        var out: [Float] = [], from = 0
+        let fade = rate * 15 / 1000, pause = [Float](repeating: 0, count: rate * pauseMs / 1000)
+        for p in at where p > from && p < cutOut.count - rate / 10 {
+            var piece = Array(cutOut[from..<p])
+            for i in 0..<min(fade, piece.count) { piece[piece.count - 1 - i] *= Float(i) / Float(fade) }
+            out += piece + pause
+            from = p
+        }
+        var rest = Array(cutOut[from...])
+        if from > 0 { for i in 0..<min(fade, rest.count) { rest[i] *= Float(i) / Float(fade) } }
+        return out + rest
     }
 }

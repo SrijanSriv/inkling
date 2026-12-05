@@ -82,15 +82,12 @@ final class VoiceModels: ObservableObject {
 
     /// An opener's audio: said inside a longer sentence, slower than the answer, then cut out, so it sounds unfinished
     /// and thoughtful rather than final.
-    /// Phrase by phrase: each comma phrase is said on its own and cut, so every comma gets a thinking pause (about
-    /// 0.4 s). Said whole, Kokoro ran "Oh, okay, hmm, I hear you, and" together in 1.3 s (2026-12-05).
+    /// Said in one piece (one intonation), cut out of the carrier sentence, with a pause added at each comma.
     static func opener(_ text: String, _ tts: KokoroAneManager, speed: Float = Openers.speed) async throws -> [Float] {
-        var out: [Float] = []
-        for part in text.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty {
-            let r = try await tts.synthesizeDetailed(text: part + Openers.carrier, voice: voice, speed: speed)
-            out += Openers.cut(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: part.split(separator: " ").count, space: 16)
-        }
-        return out
+        // "Hmmm" is said longer and more like a hum than "Hmm"; the text (which the backend repeats) keeps "Hmm".
+        let said = text.replacingOccurrences(of: #"\b([Hh])mm\b"#, with: "$1mmm", options: .regularExpression)
+        let r = try await tts.synthesizeDetailed(text: said + Openers.carrier, voice: voice, speed: speed)
+        return Openers.paced(samples: r.samples, ids: r.inputIds, durations: r.predictedDurations, words: text.split(separator: " ").count, space: 16)
     }
     enum StepState: Equatable { case waiting, working(since: Date), done, failed(String) }
     struct Step: Identifiable { let id: String; var title: String; var state: StepState }
@@ -207,7 +204,7 @@ final class VoiceModels: ObservableObject {
         let t = KokoroAneManager(version: .v3)
         try await t.initialize(preloadVoices: [Self.voice])
         // Fillers are the same audio every run: synthesize once, then read them from disk.
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-slow-\(Self.voice)")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-paced-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for f in FillerPicker.fillers + Backchannel.all + Bridges.all {
             let file = dir.appendingPathComponent(String(f.unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init)) + ".f32")
@@ -1219,7 +1216,7 @@ enum Diag {
 
 /// What fills the wait after an opener: a longer thinking phrase first, then "hmm" and "umm".
 enum Bridges {
-    static let phrases = ["let me see", "um, so", "hmm, how do I put it", "okay, so"]
+    static let phrases = ["let me see,", "um, so,", "hmm, how do I put it,", "okay, so,"]
     static let all = phrases
 }
 
