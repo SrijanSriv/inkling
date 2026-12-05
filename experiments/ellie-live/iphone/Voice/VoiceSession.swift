@@ -374,7 +374,13 @@ final class VoiceSession: ObservableObject {
             let vad: SileroVad
             do { vad = try SileroVad() } catch { self?.phase = .failed("Voice detection failed to load"); return }
             await asr.reset()
-            var policy = TurnPolicy(Rules())
+            // Apple's partial words arrive late on the phone (1.5 to 13 s after speech began, 2026-12-05) and then
+            // stall while the person talks on, so its words count as stale later, and a barge-in waits longer for
+            // words. The values are set from those conversations, not measured.
+            let apple = VoiceModels.shared.asrEngine == .apple
+            let rules = apple ? Rules(staleMs: 5000) : Rules()
+            let bargeInWait: TimeInterval = apple ? 4 : 1.5
+            var policy = TurnPolicy(rules)
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
             var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
             var tail: [Float] = [], wasSpeaking = false, tentative: Date?
@@ -400,7 +406,7 @@ final class VoiceSession: ObservableObject {
                     if self.phase == .speaking {
                         if !wasSpeaking {
                             // Words heard while she was thinking (a filler's echo, the room) don't carry over.
-                            policy = TurnPolicy(Rules())
+                            policy = TurnPolicy(rules)
                             await asr.reset()
                             text = ""
                             chunk.removeAll(keepingCapacity: true)
@@ -423,7 +429,7 @@ final class VoiceSession: ObservableObject {
                                 wasSpeaking = false
                                 self.personSpoke()
                                 if speech { self.lastVoiced = Date() }
-                            } else if Date().timeIntervalSince(since) > 1.5 {
+                            } else if Date().timeIntervalSince(since) > bargeInWait {
                                 Diag.log("barge-in dropped: no words; resuming")
                                 tentative = nil
                                 self.player.play()
@@ -445,7 +451,7 @@ final class VoiceSession: ObservableObject {
                             // from the last ~320 ms that won the barge-in, nothing from before it.
                             self.player.pause()
                             tentative = Date()
-                            policy = TurnPolicy(Rules())
+                            policy = TurnPolicy(rules)
                             await asr.reset()
                             text = ""
                             ring = tail
@@ -507,7 +513,7 @@ final class VoiceSession: ObservableObject {
                         Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters")
                         if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.endOfTurn(words) }
                         else if self.phase == .hearing { self.phase = .listening }
-                        policy = TurnPolicy(Rules())
+                        policy = TurnPolicy(rules)
                         await asr.reset()
                         text = ""
                         ring.removeAll(keepingCapacity: true)

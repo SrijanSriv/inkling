@@ -42,3 +42,6 @@ Fixes waiting for the next install go in the list below, so they ship together w
 
 - diag.log names the turn's requestId on "asking" and "reply", the same id the Pi logs as "live turn timing"
   (`src/live-turns.ts`), so phone and Pi times join per turn.
+- With Apple speech recognition, words count as stale after 5 s instead of 1.5 s, and a barge-in waits 4 s for
+  words instead of 1.5 s (findings 4 and 5 in `docs/ellie-live/phone-2026-12-05.md`). Values set from those
+  conversations, not measured. Built on the Mac.
