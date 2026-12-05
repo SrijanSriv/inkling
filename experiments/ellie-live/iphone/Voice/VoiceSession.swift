@@ -37,6 +37,9 @@ final class VoiceModels: ObservableObject {
     static let shared = VoiceModels()
     var asr: Transcriber?
     private(set) var asrEngine: AsrEngine?
+    private(set) var asrLocale: String?
+    /// LFM2.5-Audio, loaded only when the Voice setting is LFM.
+    private(set) var lfm: LFMVoice?
     var tts: KokoroAneManager?
     var smartTurn: SmartTurn?
     var fillers: [String: [Float]] = [:]
@@ -73,13 +76,20 @@ final class VoiceModels: ObservableObject {
     /// One load shared by everyone: the home screen starts it early, and voice mode waits for the same one.
     func load(progress: @escaping (String) -> Void) async throws {
         report = progress
-        // Switched speech recognition in settings: load the other engine (the rest stays loaded).
-        if let e = asrEngine, e != AsrEngine.chosen {
+        // Switched speech recognition (or Apple's language) in settings: load it again (the rest stays loaded).
+        if let e = asrEngine, e != AsrEngine.chosen || (e == .apple && asrLocale != AsrEngine.chosenLocale) {
             asr = nil
             asrEngine = nil
             loading = nil
             mark("asr", .waiting)
         }
+        // The LFM step shows only while LFM is the chosen voice.
+        let wantsLFM = VoiceEngine.chosen == .lfm
+        if wantsLFM, !steps.contains(where: { $0.id == "lfm" }) {
+            steps.append(Step(id: "lfm", title: "LFM voice (1.1 GB the first time)", state: .waiting))
+            loading = nil
+        }
+        if !wantsLFM { steps.removeAll { $0.id == "lfm" } }
         if loading == nil { loading = Task { try await loadOnce() } }
         do { try await loading!.value } catch { loading = nil; throw error }
     }
@@ -89,9 +99,22 @@ final class VoiceModels: ObservableObject {
     /// Listening needs only Smart Turn and speech recognition. Ellie's voice loads beside them, and the first
     /// reply waits for it (`voice()`), so the person can start talking sooner.
     private func loadOnce() async throws {
+        try await loadListening()
+        if VoiceEngine.chosen == .lfm, lfm == nil {
+            mark("lfm", .working(since: Date()))
+            do {
+                lfm = try await LFMVoice.load { [weak self] m in Task { @MainActor in self?.report(m) } }
+                Diag.log("lfm loaded, output \(lfm?.sampleRate ?? 0) Hz")
+            } catch { mark("lfm", .failed(error.localizedDescription)); Diag.log("lfm failed: \(error)"); throw error }
+            mark("lfm", .done)
+        }
+    }
+
+    private func loadListening() async throws {
         if asr != nil { return }
         let engine = AsrEngine.chosen == .apple && AsrEngine.appleSupported ? AsrEngine.apple : .parakeet
-        if let i = steps.firstIndex(where: { $0.id == "asr" }) { steps[i].title = "Speech recognition (\(engine.title))" }
+        let locale = AsrEngine.chosenLocale
+        if let i = steps.firstIndex(where: { $0.id == "asr" }) { steps[i].title = "Speech recognition (\(engine.title)\(engine == .apple && locale == "en-IN" ? ", India" : ""))" }
         let note = Self.firstTime ? "\n\nFirst time only: downloading speech models. This can take a few minutes." : ""
         let progress: (String) -> Void = { [weak self] m in Task { @MainActor in self?.report(m + note) } }
         let clock = ContinuousClock.now
@@ -106,7 +129,7 @@ final class VoiceModels: ObservableObject {
         mark("asr", .working(since: Date()))
         do {
             if engine == .apple, #available(iOS 26, *) {
-                let a = AppleTranscriber()
+                let a = AppleTranscriber(locale: Locale(identifier: locale))
                 try await a.prepare()  // the first time, the system downloads Apple's English model
                 asr = a
             } else {
@@ -116,8 +139,9 @@ final class VoiceModels: ObservableObject {
             }
         } catch { mark("asr", .failed(error.localizedDescription)); throw error }
         asrEngine = engine
+        asrLocale = locale
         mark("asr", .done)
-        Diag.log("speech recognition: \(engine.rawValue)")
+        Diag.log("speech recognition: \(engine.rawValue)\(engine == .apple ? " \(locale)" : "")")
         log.info("listening ready after \(clock.duration(to: .now), privacy: .public)")
         UserDefaults.standard.set(true, forKey: "modelsReady")
     }
@@ -163,6 +187,8 @@ final class VoiceSession: ObservableObject {
     @Published var captions: [Caption] = []
     @Published var partial = ""
     @Published var muted = false
+    /// Set when the conversation ended by itself (a long silence), so the screen closes.
+    @Published var endedBySilence = false
 
     private let settings: Settings
     private let engine = AVAudioEngine()
@@ -177,6 +203,7 @@ final class VoiceSession: ObservableObject {
     private var request: Task<Void, Never>?
     private var speech: Task<Void, Never>?
     private var recorder: Recorder?
+    private let notes = NotesKeeper()
     private var picker = FillerPicker()
     private var rng = SystemRandomNumberGenerator()
     private var pendingText = ""  // words of a turn sent to Ellie, kept so speaking again revises it
@@ -209,7 +236,7 @@ final class VoiceSession: ObservableObject {
             }
             try await VoiceModels.shared.load { [weak self] s in self?.phase = .loading(s) }
             try configureAudio()
-            if settings.saveConversations { recorder = try Recorder() }
+            if settings.saveConversations { recorder = try Recorder(keepAudio: settings.keepAudio) }
             started = Date()
             startPipeline()
             try engine.start()
@@ -232,6 +259,14 @@ final class VoiceSession: ObservableObject {
                     try? await Task.sleep(for: .seconds(1))
                     guard let self, self.frames != nil else { return }
                     if !self.engine.isRunning { Diag.log("engine found stopped"); self.restartAfterChange() }
+                    // A forgotten conversation would listen (and record) forever: end it after a long silence.
+                    let limit = self.settings.silenceMinutes
+                    if limit > 0, self.phase == .listening || self.phase == .muted, Date().timeIntervalSince(self.lastVoiced) > Double(limit * 60) {
+                        Diag.log("ended after \(limit) min of silence")
+                        self.end()
+                        self.endedBySilence = true
+                        return
+                    }
                 }
             }
             phase = .listening
@@ -254,6 +289,7 @@ final class VoiceSession: ObservableObject {
         frames = nil
         pipeline?.cancel()
         recorder?.finish(captions: captions)
+        notes.clear()
         recorder = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -572,8 +608,12 @@ final class VoiceSession: ObservableObject {
         let requestId = "ios-\(Int(started.timeIntervalSince1970))-\(turnCount)"
         let asked = Date()
         let history = Array(captions.dropLast()).filter { !$0.failed }  // the last caption is this turn's own words
+        // With LFM as the voice, it says the backend's short answers. It never answers from the person's audio: told
+        // only to acknowledge, it answered anyway in 10 of 10 tries on the Mac, sometimes wrongly ("I can't send
+        // reminders"). The thinking sounds stay as the acknowledgement.
+        let lfm = settings.voice == "lfm" ? VoiceModels.shared.lfm : nil
         request = Task { [weak self] in
-            // A thinking sound only if the answer is slow, and not every time.
+            // A thinking sound only if the answer is slow, and not every time (Kokoro voice only).
             let filler = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(300))
                 guard let self, !Task.isCancelled, self.phase == .thinking else { return }
@@ -594,6 +634,7 @@ final class VoiceSession: ObservableObject {
                         self.captions.append(c)
                     }
                     if let i = self.captions.firstIndex(where: { $0.id == caption }), self.phase != .speaking || self.speakingCaption == caption { self.captions[i].text += delta }
+                    guard lfm == nil else { return }  // with LFM, the whole answer decides who says it
                     buffer += delta
                     let (done, rest) = Self.completeSentences(buffer)
                     buffer = rest
@@ -605,7 +646,14 @@ final class VoiceSession: ObservableObject {
                 self.pendingText = ""
                 if let i = self.captions.firstIndex(where: { $0.id == caption }) { self.captions[i].text = reply }
                 else { self.captions.append(Caption(fromEllie: true, text: reply)) }
-                if caption == nil { self.say(reply) }
+                if let lfm {
+                    // Short answers: LFM says them, after its acknowledgement (the relay was tested on short
+                    // results only). Longer ones: Kokoro reads the exact text.
+                    let short = reply.count <= 240 && Self.sentences(reply).count <= 2
+                    Diag.log("turn: voice lfm; backend result \(short ? "relayed by lfm" : "read by kokoro") (\(reply.count) characters); notes \(self.notes.notes.count) characters")
+                    if short { self.relay(reply, lfm: lfm, asked: asked) } else { self.say(reply) }
+                    self.updateNotes(user: words, reply: reply, lfm: lfm)
+                } else if caption == nil { self.say(reply) }
                 else {
                     if !buffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.speakStreamed(buffer) }
                     self.sentencesIn?.finish()
@@ -620,8 +668,62 @@ final class VoiceSession: ObservableObject {
                 self.pendingText = ""
                 self.captions.append(Caption(fromEllie: true, text: detail.map { "\(message)\n\($0)" } ?? message, failed: true))
                 self.haptic(.heavy)
-                self.say(message)
+                self.say(message)  // the real failure, in Kokoro's exact words, never LFM's paraphrase
             }
+        }
+    }
+
+    // MARK: LFM
+
+    /// LFM says the backend's short answer, from a fresh context (first audio 0.48 s on the M1, one try).
+    private func relay(_ reply: String, lfm: LFMVoice, asked: Date) {
+        let rate = lfm.sampleRate
+        stopSpeaking()  // a thinking sound gives way
+        phase = .speaking
+        heard = []
+        speakingCaption = captions.last(where: { $0.fromEllie })?.id
+        let sent = Date()
+        speech = Task { [weak self] in
+            let (chunks, cont) = AsyncStream.makeStream(of: [Float].self, bufferingPolicy: .unbounded)
+            let system = LFMVoice.interleaved + "\n\nResult from the assistant's tools: \(reply) Tell the user this now, briefly."
+            let gen = Task.detached { _ = try? await lfm.turn(system: system, reset: true, maxTokens: 300, onAudio: { cont.yield($0) }); cont.finish() }
+            var first = true
+            await withTaskCancellationHandler {
+                for await c in chunks {
+                    guard let self, !Task.isCancelled else { return }
+                    if first {
+                        first = false
+                        Diag.log("lfm first audio \(Int(Date().timeIntervalSince(sent) * 1000)) ms after the result arrived")
+                    }
+                    self.play(Self.to24k(c, from: rate), text: "")
+                }
+            } onCancel: { gen.cancel() }
+        }
+        Task { [weak self] in
+            await self?.speech?.value
+            self?.finishIfDone()
+        }
+    }
+
+    private func updateNotes(user: String, reply: String, lfm: LFMVoice) {
+        let writer = NotesKeeper.writer(lfm: lfm)
+        if writer == nil, NoteWriterKind.chosen != .off { Diag.log("notes: \(NoteWriterKind.chosen.rawValue) writer not available") }
+        // LFM as the writer shares the runner: wait until it has finished speaking.
+        let speaking = speech
+        Task { [weak self] in
+            if NoteWriterKind.chosen == .lfm { await speaking?.value }
+            self?.notes.update(user: user, reply: reply, writer: writer)
+        }
+    }
+
+    nonisolated static func to24k(_ s: [Float], from rate: Int) -> [Float] {
+        guard rate != 24_000, rate > 0, s.count > 1 else { return s }
+        let n = Int(Double(s.count) * 24_000 / Double(rate))
+        return (0..<n).map { i in
+            let x = Double(i) * Double(rate) / 24_000
+            let j = min(Int(x), s.count - 2)
+            let f = Float(x - Double(j))
+            return s[j] * (1 - f) + s[j + 1] * f
         }
     }
 

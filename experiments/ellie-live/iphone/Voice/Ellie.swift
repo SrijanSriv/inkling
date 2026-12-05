@@ -37,6 +37,16 @@ final class Settings: ObservableObject {
     @Published var mode: String { didSet { defaults.set(mode, forKey: "mode") } }
     /// "parakeet" (default) or "apple": which on-device speech recognizer listens. Read at load time (AsrEngine.chosen).
     @Published var asr: String { didSet { defaults.set(asr, forKey: "asr") } }
+    /// Apple's recognizer language: "en-US" or "en-IN".
+    @Published var asrLocale: String { didSet { defaults.set(asrLocale, forKey: "asrLocale") } }
+    /// "kokoro" (Kokoro + fillers, default) or "lfm" (LFM2.5-Audio answers at once, then says short results).
+    @Published var voice: String { didSet { defaults.set(voice, forKey: "voice") } }
+    /// Who writes the fact notes (kept for comparing writers; nothing reads them yet): "apple", "lfm" or "off".
+    @Published var notes: String { didSet { defaults.set(notes, forKey: "notes") } }
+    /// Raw audio of each conversation, for debugging. Off by default: only transcripts are kept.
+    @Published var keepAudio: Bool { didSet { defaults.set(keepAudio, forKey: "keepAudio") } }
+    /// A conversation ends by itself after this many minutes with nobody speaking (0: never).
+    @Published var silenceMinutes: Int { didSet { defaults.set(silenceMinutes, forKey: "silenceMinutes") } }
 
     init() {
         url = defaults.string(forKey: "url") ?? ""
@@ -44,6 +54,11 @@ final class Settings: ObservableObject {
         hasSecret = Keychain.read() != nil
         mode = defaults.string(forKey: "mode") ?? "ellie"
         asr = defaults.string(forKey: "asr") ?? "parakeet"
+        asrLocale = defaults.string(forKey: "asrLocale") ?? "en-US"
+        voice = defaults.string(forKey: "voice") ?? "kokoro"
+        notes = defaults.string(forKey: "notes") ?? "apple"
+        keepAudio = defaults.object(forKey: "keepAudio") as? Bool ?? false
+        silenceMinutes = defaults.object(forKey: "silenceMinutes") as? Int ?? 3
         importDroppedSecret()
     }
 

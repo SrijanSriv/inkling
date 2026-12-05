@@ -22,3 +22,15 @@ Fixes waiting for the next install go in the list below, so they ship together w
   one analyzer session per turn; its model downloads once and shows as a setup step). diag.log gains, per turn and
   engine, "first words N ms after speech began" and "words last changed N ms after end of speech". Built, not run
   on the phone.
+- Voice setting "Kokoro + fillers" (default) or "LFM" (LFM2.5-Audio-1.5B Q4_0 through llama.cpp PR 18641, static,
+  Metal; build it with `LFM/build-lfm-ios.sh` before building the app). LFM says the backend's short answers
+  (240 characters, two sentences at most) from a fresh context; long answers, failures and thinking sounds stay with
+  Kokoro. It does not reply from the person's audio (see the commit). The 1.1 GB download is a setup step with a
+  SHA256 check. The bridge ran on the Mac; nothing ran on the phone.
+- Fact notes after each turn (writer: Apple's on-device model by default, LFM, or off), in a file with complete data
+  protection, deleted when the conversation ends. Nothing reads them yet.
+- Apple speech recognition: English (US) or English (India).
+- "Keep audio for debugging" (off by default: only transcript.json is saved), and the conversation ends after N
+  minutes of silence (3 by default, 0 for never).
+- diag.log per turn: the voice engine, whether LFM or Kokoro said the result, LFM first audio, note writer ms and
+  notes length.

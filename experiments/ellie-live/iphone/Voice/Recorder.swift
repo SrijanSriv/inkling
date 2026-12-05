@@ -5,6 +5,7 @@ import Foundation
 //   conversation.m4a  both voices on one timeline (the person's microphone, and Ellie as she was played)
 //   transcript.json   who said what, when, and how long Ellie took
 // While it runs, the two voices go to separate raw files; finish() mixes them and deletes the raw files.
+// Audio is kept only with "Keep audio for debugging" on (off by default); otherwise only the transcript is saved.
 
 struct SavedEvent: Codable { let at: Double; let who: String; let text: String; let replyMs: Double? }
 struct SavedConversation: Codable { let started: Date; var ended: Date?; var events: [SavedEvent]; var seconds: Double? }
@@ -12,19 +13,21 @@ struct SavedConversation: Codable { let started: Date; var ended: Date?; var eve
 final class Recorder {
     static var root: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Conversations") }
     let dir: URL
-    private let micFile: AVAudioFile
-    private let ellieFile: AVAudioFile
+    private let micFile: AVAudioFile?
+    private let ellieFile: AVAudioFile?
+    let keepsAudio: Bool
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
     private var micSamples = 0, ellieSamples = 0
     private var meta: SavedConversation
     private let lock = NSLock()
 
-    init() throws {
+    init(keepAudio: Bool) throws {
+        keepsAudio = keepAudio
         let name = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         dir = Self.root.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        micFile = try AVAudioFile(forWriting: dir.appendingPathComponent("mic.caf"), settings: format.settings)
-        ellieFile = try AVAudioFile(forWriting: dir.appendingPathComponent("ellie.caf"), settings: format.settings)
+        micFile = keepAudio ? try AVAudioFile(forWriting: dir.appendingPathComponent("mic.caf"), settings: format.settings) : nil
+        ellieFile = keepAudio ? try AVAudioFile(forWriting: dir.appendingPathComponent("ellie.caf"), settings: format.settings) : nil
         meta = SavedConversation(started: Date(), events: [])
     }
 
@@ -62,8 +65,8 @@ final class Recorder {
         meta.events.append(SavedEvent(at: now, who: who, text: text, replyMs: ms))
     }
 
-    private func write(_ s: [Float], to f: AVAudioFile) {
-        guard !s.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(s.count)) else { return }
+    private func write(_ s: [Float], to f: AVAudioFile?) {
+        guard let f, !s.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(s.count)) else { return }
         b.frameLength = AVAudioFrameCount(s.count)
         s.withUnsafeBufferPointer { b.floatChannelData![0].update(from: $0.baseAddress!, count: s.count) }
         try? f.write(from: b)
@@ -73,7 +76,7 @@ final class Recorder {
         lock.lock()
         meta.ended = Date()
         meta.seconds = now
-        let meta = self.meta, dir = self.dir, empty = micSamples == 0 && ellieSamples == 0
+        let meta = self.meta, dir = self.dir, empty = !keepsAudio || (micSamples == 0 && ellieSamples == 0), keep = keepsAudio
         lock.unlock()
         // Nothing was heard or said (closed while still loading): keep nothing.
         if empty && meta.events.isEmpty { try? FileManager.default.removeItem(at: dir); return }
@@ -82,7 +85,7 @@ final class Recorder {
         enc.dateEncodingStrategy = .iso8601
         try? enc.encode(meta).write(to: dir.appendingPathComponent("transcript.json"), options: .atomic)
         // Mix in the background; a crash before this leaves the raw files, which still play.
-        DispatchQueue.global(qos: .utility).async { Self.mix(dir) }
+        if keep { DispatchQueue.global(qos: .utility).async { Self.mix(dir) } }
     }
 
     static func mix(_ dir: URL) {

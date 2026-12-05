@@ -19,6 +19,7 @@ enum AsrEngine: String, CaseIterable {
     case parakeet, apple
     var title: String { self == .apple ? "Apple" : "Parakeet" }
     static var chosen: AsrEngine { AsrEngine(rawValue: UserDefaults.standard.string(forKey: "asr") ?? "") ?? .parakeet }
+    static var chosenLocale: String { UserDefaults.standard.string(forKey: "asrLocale") ?? "en-US" }
     static var appleSupported: Bool { if #available(iOS 26, *) { return SpeechTranscriber.isAvailable }; return false }
 }
 

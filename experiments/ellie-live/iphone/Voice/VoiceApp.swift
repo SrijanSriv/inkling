@@ -298,6 +298,7 @@ struct VoiceView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             await session.start()
         }
+        .onChange(of: session.endedBySilence) { _, ended in if ended { dismiss() } }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
@@ -375,12 +376,46 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     .disabled(!AsrEngine.appleSupported && settings.asr != "apple")
                     .onChange(of: settings.asr) { VoiceModels.shared.warmUp() }
+                    if settings.asr == "apple" {
+                        Picker("Language", selection: $settings.asrLocale) {
+                            Text("English (US)").tag("en-US")
+                            Text("English (India)").tag("en-IN")
+                        }
+                        .onChange(of: settings.asrLocale) { VoiceModels.shared.warmUp() }
+                    }
                 } header: {
                     Text("Speech recognition")
                 } footer: {
                     Text(!AsrEngine.appleSupported ? "Apple's on-device recognizer needs iOS 26."
-                         : settings.asr == "apple" ? "Apple's recognizer, on this phone only: no audio leaves it. Its English model downloads once."
+                         : settings.asr == "apple" ? "Apple's recognizer, on this phone only: no audio leaves it. Its model downloads once per language."
                          : "Parakeet, an open model running on this phone.")
+                }
+                Section {
+                    Picker("Voice", selection: $settings.voice) {
+                        Text("Kokoro + fillers").tag("kokoro")
+                        Text("LFM").tag("lfm")
+                    }
+                    .onChange(of: settings.voice) { VoiceModels.shared.warmUp() }
+                    if settings.voice == "lfm" {
+                        Picker("Notes written by", selection: $settings.notes) {
+                            Text("Apple").tag("apple")
+                            Text("LFM").tag("lfm")
+                            Text("Off").tag("off")
+                        }
+                    }
+                } header: {
+                    Text("Voice")
+                } footer: {
+                    Text(settings.voice == "lfm"
+                         ? "LFM says Ellie's or Gemini's short answers; long answers, failures and thinking sounds stay with Kokoro. First use downloads about 1.1 GB. Notes of what you said (for testing) stay on this phone and are deleted when the conversation ends."
+                         : "Kokoro reads each answer, with a short thinking sound when the answer is slow.")
+                }
+                Section {
+                    Toggle("Keep audio for debugging", isOn: $settings.keepAudio)
+                    Stepper(settings.silenceMinutes == 0 ? "End after silence: never" : "End after \(settings.silenceMinutes) min of silence",
+                            value: $settings.silenceMinutes, in: 0...30)
+                } footer: {
+                    Text("Without audio, only the transcript of each conversation is saved.")
                 }
                 Section("Ellie on the Pi") {
                     TextField("Address", text: $settings.url).keyboardType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never)

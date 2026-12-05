@@ -43,11 +43,21 @@ targets:
       - path: Bench/Turn.swift
       - path: Bench/models
         excludes: [parity.json, vad_parity.json]
+      - path: LFM/lfm_bridge.cpp
+      - path: LFM/lfm_bridge.h
     dependencies:
       - package: FluidAudio
+      - sdk: Metal.framework
+      - sdk: Accelerate.framework
     settings:
       base:
         SWIFT_VERSION: "5.0"
+        # LFM2.5-Audio: static libraries from LFM/build-lfm-ios.sh (llama.cpp PR 18641), reached through LFM/lfm_bridge.
+        SWIFT_OBJC_BRIDGING_HEADER: LFM/lfm_bridge.h
+        HEADER_SEARCH_PATHS: ["$(PROJECT_DIR)/build/lfm/include", "$(PROJECT_DIR)/LFM"]
+        LIBRARY_SEARCH_PATHS: ["$(PROJECT_DIR)/build/lfm/lib"]
+        OTHER_LDFLAGS: ["-lliquid-audio", "-lmtmd", "-lcommon", "-lllama", "-lggml", "-lggml-base", "-lggml-cpu", "-lggml-metal", "-lggml-blas", "-lbuild_info", "-lc++"]
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
         CODE_SIGN_STYLE: Automatic
         COREML_CODEGEN_LANGUAGE: None
         GENERATE_INFOPLIST_FILE: YES
