@@ -230,6 +230,9 @@ final class VoiceSession: ObservableObject {
     @Published var captions: [Caption] = []
     @Published var partial = ""
     @Published var muted = false
+    /// Where the player stood when it paused for a possible barge-in. A paused player's clock stops answering, so
+    /// without this the sentence she was partway through was missing from the recording and the caption.
+    private var pausedAt: Int64?
     /// Set when the conversation ended by itself (a long silence), so the screen closes.
     @Published var endedBySilence = false
 
@@ -539,6 +542,7 @@ final class VoiceSession: ObservableObject {
                             } else if Date().timeIntervalSince(since) > bargeInWait, Date().timeIntervalSince(pausedVoiceAt) > 0.6 {
                                 Diag.log("barge-in dropped: no words, \(pausedVoiced) voiced frames; resuming")
                                 tentative = nil
+                                self.pausedAt = nil
                                 self.player.play()
                                 await asr.reset()
                                 text = ""
@@ -556,6 +560,7 @@ final class VoiceSession: ObservableObject {
                             Diag.log(String(format: "barge-in? peak %.3f over floor %.3f; pausing for words", peak, floor))
                             // Pause, not stop: a cough or a door would otherwise cut her off. The turn starts fresh
                             // from the last ~320 ms that won the barge-in, nothing from before it.
+                            self.pausedAt = self.playerTime() ?? 0
                             self.player.pause()
                             tentative = Date()
                             pausedVoiceAt = Date()
@@ -695,6 +700,7 @@ final class VoiceSession: ObservableObject {
             if n > 0 { recorder?.ellie(Array(head.samples.prefix(n)), at: at) }
         }
         player.stop()
+        pausedAt = nil
         queuedBuffers = 0
         scheduled = []
         scheduledEnd = 0
@@ -721,6 +727,7 @@ final class VoiceSession: ObservableObject {
     }
 
     private func playerTime() -> Int64? {
+        if let pausedAt { return pausedAt }
         guard let t = player.lastRenderTime, let p = player.playerTime(forNodeTime: t) else { return nil }
         return p.sampleTime
     }
@@ -1129,7 +1136,8 @@ final class VoiceSession: ObservableObject {
             awaitingAnswer = nil
         }
         if phase == .speaking { level = loud }
-        if !player.isPlaying { player.play() }
+        // Paused on a possible barge-in: a sentence arriving now waits, or she would talk over the person.
+        if !player.isPlaying, pausedAt == nil { player.play() }
     }
 
     /// Back to listening once the last sentence is synthesized and played.
