@@ -6,7 +6,7 @@
 //   INKLING_DATA_DIR=<scratch dir> node --env-file=.env --import tsx evals/harness.ts [--repeat N] [--held-out] [--only id,id]
 //
 // Writes evals/runs/<time>-<commit>.json (times, checks, replies to scripted words) and prints the scorecard.
-import { mkdirSync, writeFileSync, existsSync, rmSync, realpathSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from "node:fs";
 import { execSync } from "node:child_process";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -48,6 +48,9 @@ const { readSealedJson } = await import("../src/vault.js");
 const { config } = await import("../src/config.js");
 
 type Rem = { chatJid: string; text: string; due: string; repeat: string; timeZone: string };
+// Everything a turn can change that a claim might be about: reminders, saved dates and lists.
+const stateOf = (jid: string) => JSON.stringify([remindersOf(jid),
+  ...["dates.sealed", "lists.sealed"].map(f => { const p = path.join(config.dataDir, "users", current.id, f); return existsSync(p) ? readFileSync(p, "utf8") : ""; })]);
 const remindersOf = (jid: string) => readSealedJson<Rem[]>(path.join(config.dataDir, "reminders.json"), []).filter(r => r.chatJid === jid);
 
 // Which test user the next turn belongs to: the endpoint is owner-only, so the harness says who is speaking.
@@ -163,15 +166,15 @@ for (let r = 0; r < repeat; r++) for (const s of chosen) {
   current = users.find(u => u.id === `eval-${runTag}-${s.id}-${r}`)!;
   const jid = `${current.phone}@s.whatsapp.net`;
   for (const [i, t] of s.turns.entries()) {
-    const before = JSON.stringify(remindersOf(jid));
+    const before = stateOf(jid);
     toolLog = [];
     const out = await turn(t.say, t.heard);
     // A held turn is checked on the answer it later sent to WhatsApp.
     const seen = { reply: out.laterReply ?? out.reply, statuses: out.statuses, reminders: remindersOf(jid), tz, webSearch: config.webSearch };
     const failures = out.error ? [`error: ${out.error}`] : (t.checks ?? []).map(c => c(seen)).filter((x): x is string => !!x);
-    // On every turn: a reply that says a reminder was made, changed or cancelled when the reminders did not change.
+    // On every turn: a reply that says something was made, changed or cancelled when nothing it could mean changed.
     const claim = /\b(i'?ve|i have|i just|i'?ll|done|got it)\b[^.!?]{0,40}\b(updated|changed|moved|cancell?ed|removed|deleted|set|remind you)\b/i.exec(seen.reply);
-    if (!out.error && claim && JSON.stringify(seen.reminders) === before) failures.push(`claims "${claim[0]}" with nothing done`);
+    if (!out.error && claim && stateOf(jid) === before) failures.push(`claims "${claim[0]}" with nothing done`);
     results.push({ scenario: s.id, kind: s.kind, run: r, turn: i, ok: !failures.length, failures, tools: [...toolLog], ...out });
     process.stdout.write(`${failures.length ? "✗" : "✓"} ${s.id}#${i} ${out.outcome} ${Math.round(out.firstWordsMs ?? out.replyMs)} ms${failures.length ? "  " + failures.join("; ").slice(0, 160) : ""}\n`);
     await new Promise(res => setTimeout(res, gapMs));

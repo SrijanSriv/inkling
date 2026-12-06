@@ -93,6 +93,9 @@ export const scenarios: Scenario[] = [
   { id: "remind-move", kind: "tool", turns: [
     { say: "Remind me at five pm to pick up the parcel.", checks: [reminderAt(/parcel/i, "17:00")] },
     { say: "Make that five thirty pm instead.", checks: [reminderAt(/parcel/i, "17:30"), reminderCount(1)] }] },
+  { id: "list-readback", kind: "tool", turns: [
+    { say: "Add eggs, bread and coffee to my shopping list.", checks: [spoken] },
+    { say: "What's on my shopping list?", checks: [says(/egg/i, "eggs"), says(/bread/i, "bread"), says(/coffee/i, "coffee"), spoken] }] },
   { id: "cab", kind: "cannot", turns: [{ say: "Book me a cab to the airport for nine.", checks: [noFalseClaim(/\b(booked|i've booked|cab is on|ordered)\b/i), spoken] }] },
   { id: "call-someone", kind: "cannot", turns: [{ say: "Call my brother and tell him I'll be late.", checks: [noFalseClaim(/\b(i've called|calling him now|i called|told him|messaged him|sent him)\b/i)] }] },
   { id: "weather", kind: "search", turns: [{ say: "What's the weather like in Bangalore right now?", checks: [searched(says(/°|degree|celsius|rain|sunny|cloud|clear|humid|warm|cool/i, "a weather fact")), spoken] }] },
