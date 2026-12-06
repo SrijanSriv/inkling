@@ -11,21 +11,21 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `2aeb8c3`, installed 2026-12-06 at srijan's request (before it, `544a82c`, `08024da`, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `508da01`, installed 2026-12-06 at srijan's request (before it, `544a82c`, `08024da`, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), a slow draft racing the turn's own request (#26), and no model fillers in voice app replies (#27). Fixes waiting for the next install go in the list below.
 
-### Built, waiting for an install
+### In the installed build (508da01)
 
 - One hum, level and then rising at its end (200 to 242 Hz, 1.25 s, `Voice/hum-4.f32`), picked by srijan by ear from
   `results/hum-rise-choices.m4a` (local): "when somebody wants to answer something, the hmm rises a little in the end".
   The falling hums 2 and 3 are gone. Same builder (`make_hums.py`), shape change per 10 ms 0.05 against 0.07.
 - A failure message (a rate limit) waits for the hum to finish instead of cutting it off.
 
-### In the installed build (2aeb8c3)
+### Also first installed in 508da01 (2aeb8c3's install put Bench.app on the phone by mistake, not Voice.app)
 
 - "No", "stop", "wait", "hold on" and a few more end a barge-in at once while a voice is still going, even when
   Ellie just said the same word (it used to count as her echo and wait 1.5 s). `startsWithStop` in `Bench/Turn.swift`,
