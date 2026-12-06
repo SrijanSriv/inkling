@@ -114,7 +114,7 @@ const waiting = new Map<string, Waiter>();
 type Timing = { requestId: string; mode: string; at: number; started?: number; firstToken?: number; firstText?: number; steps?: string[]; error?: string; provider?: string };
 const timings = new Map<string, Timing>();
 const since = (t: Timing) => Date.now() - t.at;
-function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout") {
+function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout" | "held" | "failed, said so") {
   // Also kept in the data folder: the journal can be memory-only and a reboot lost a whole conversation's timings.
   const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTokenMs: t.firstToken, firstTextMs: t.firstText, totalMs: since(t), steps: t.steps, error: t.error, provider: t.provider };
   void appendFile(path.join(config.dataDir, "live-timing.jsonl"), JSON.stringify(row) + "\n", { mode: 0o600 }).catch(() => {});
@@ -213,12 +213,17 @@ const active = new Set<string>();
 const messageId = () => `INKLIVE${randomUUID().replaceAll("-", "").toUpperCase()}`;
 
 /** Called by the queue when a live turn has its answer (or failed). Ignores ids nobody waits for. */
-export function settleLive(id: string | null | undefined, reply: string, failed = false): void {
+/** What the phone says when a turn is still running after INKLING_LIVE_HOLD_MS. The turn carries on, and its
+ * answer reaches the owner's WhatsApp as usual, so this is true. */
+const HOLD_LINE = "This is taking a while. I'll send the answer to your WhatsApp.";
+const HELD = "held: still running";
+
+export function settleLive(id: string | null | undefined, reply: string, failed = false, error?: string): void {
   const t = id ? timings.get(id) : undefined;
   if (t) {
     timings.delete(id!);
-    if (failed) t.error = reply.slice(0, 200);
-    logTiming(t, failed ? (reply.startsWith("No reply within") ? "timeout" : "failed") : "replied");
+    if (failed || error) t.error = (error ?? reply).slice(0, 200);
+    logTiming(t, failed ? (reply.startsWith("No reply within") ? "timeout" : "failed") : error ? (error === HELD ? "held" : "failed, said so") : "replied");
   }
   const w = id ? waiting.get(id) : undefined;
   if (!w) return;
@@ -417,6 +422,8 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       log.info({ withdrawn }, "live turn abandoned by the frontend");
     });
     const timer = setTimeout(() => settleLive(id, `No reply within ${Math.round(timeoutMs / 1000)} s`, true), timeoutMs);
+    // Every turn says something within about 10 s: a slow model or a queue behind a slow turn gets the holding line.
+    const hold = config.liveHoldMs > 0 ? setTimeout(() => settleLive(id, HOLD_LINE, false, HELD), config.liveHoldMs) : undefined;
     // Streamed: {"status"} lines while tools run, then {"reply"} or {"error"}.
     const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
     if (body.stream === true) {
@@ -437,6 +444,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       attached.delete(id);
       aborts.delete(id);
       clearTimeout(timer);
+      clearTimeout(hold);
       active.delete(requestId);
     }
   });
