@@ -22,7 +22,7 @@ export function voiceTask(text: string): boolean {
   const request = text.trim().replace(/^(?:\((?:They interrupted your last spoken reply|You already began your spoken reply)[^)]*\)\s*)+/u, "").replace(new RegExp(`^(?:hey\\s+)?(?:${names.join("|")})[\\s,!:]+`,"iu"), "");
   // Topic nouns and past-tense descriptions are conversation, not evidence of an action request.
   // Other requests still reach every permitted tool through VOICE_TOOLS.
-  return /^(?:(?:hey|hi|okay|ok|please|can you|could you|would you)\s*[,!]?\s*)*(?:play|pause|stop|skip|queue|remind|search|find|open|browse|send|schedule|book|create|save|remember|forget|draw)\b/iu.test(request)
+  return /^(?:(?:hey|hi|okay|ok|please|can you|could you|would you)\s*[,!]?\s*)*(?:play|pause|stop|skip|queue|remind|search|find|open|browse|send|schedule|book|create|save|remember|forget|draw|cancel|delete|move|change|update|reschedule)\b/iu.test(request)
     // Questions about their own calendar, mail, reminders or lists, and current facts, always need a tool: skipping the
     // conversation-only first step saves a model round trip (calendar questions took 5.3 and 6.5 s, 2026-12-05).
     || /\b(?:my|our) (?:calendar|schedule|agenda|meetings?|events?|inbox|e-?mails?|mail|reminders?|lists?|shopping list|tasks?)\b|\bam i (?:free|busy)\b|\b(?:weather|forecast|news|headlines|score|stock price)\b/iu.test(request)

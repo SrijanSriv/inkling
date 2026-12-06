@@ -66,6 +66,12 @@ function asInput(item: OpenAI.Responses.ResponseOutputItem): Input {
  * A quick, cheap first look at the message: does answering it need slow work (searching, email, calendar)?
  * If so, the best-fitting emoji is sent as a reaction straight away, like a person saying "on it".
  */
+const HINGLISH = /\b(?:yaad|dila\w*|kal|subah|shaam|raat|baje|karna|karo|hai|mujhe|mera|meri|aur)\b|[\u0900-\u097F]/iu;
+/** "Tue 5 Jan, 21:00" reads as "twenty-one hundred" aloud; say "Tue 5 Jan, 9 PM". */
+const spokenTime = (t: string) => t.replace(/\b(\d{1,2}):(\d{2})\b/g, (_, h, m) =>
+  `${Number(h) % 12 || 12}${m === "00" ? "" : `:${m}`} ${Number(h) < 12 ? "AM" : "PM"}`);
+const reminderText = (args: string) => { try { return String(JSON.parse(args).text ?? "").trim().replace(/[.!]+$/, ""); } catch { return ""; } };
+
 async function quickAck(text: string, turn: Turn): Promise<{ react: boolean; emoji: string }> {
   const res = await generation(turn, "triage", config.model, () => responses().create({
     model: config.model,
@@ -929,7 +935,7 @@ function groupWords(chat: Chat, said: string): string {
 
 /** Replies that say an action is happening or happened ("sending it now", "I've posted it", "done, sent"). */
 const CLAIMS_ACTION =
-  /\b(sending|posting|forwarding|resending|sharing|uploading|booking|ordering|adding|saving|setting up)\b[^.!?\n]{0,25}\b(now|it|that|this|them|for you)\b|\b(i'?ve|i have|i just|just)\s+(sent|posted|forwarded|resent|shared|uploaded|booked|ordered|added|saved|set)\b|^\s*(sent|posted|forwarded|resent|done)\b|\b(?:save|set|add|clear|update|delete|cancel)\s+kar\s+(?:diya|di|liya|li)\b|\b(?:bhej|laga|chala|hata)\s+(?:diya|di|diye)\b/i;
+  /\b(sending|posting|forwarding|resending|sharing|uploading|booking|ordering|adding|saving|setting up)\b[^.!?\n]{0,25}\b(now|it|that|this|them|for you)\b|\b(i'?ve|i have|i just|just)\s+(sent|posted|forwarded|resent|shared|uploaded|booked|ordered|added|saved|set|updated|changed|moved|cancell?ed|removed|deleted|rescheduled|scheduled|created)\b|^\s*(sent|posted|forwarded|resent|done)\b|\b(?:save|set|add|clear|update|delete|cancel)\s+kar\s+(?:diya|di|liya|li)\b|\b(?:bhej|laga|chala|hata)\s+(?:diya|di|diye)\b/i;
 
 /** A message that's only a yes, nothing else: code confirms the waiting draft itself. */
 const PLAIN_YES = /^\s*(yes|yess+|yeah|yep|yup|ya|y|sure|ok|okay|go( ahead)?|do it|send( it)?|deploy( it)?|please do|yes please|👍|✅)[\s.!]*$/i;
@@ -1256,8 +1262,10 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
         ? hedgedStream(request, config.liveHedgeMs, signal)
         : request(signal);
       // While racing a draft, nothing streams: the draft may win with other words.
-      if (voiceAppTurn && step === 0 && voiceDraft && !reused && !racing) {
-        // The phone speaks finished sentences of this conversation-only step as they arrive (Ellie Live).
+      // The answer step after tools ran is streamed too: it is the reply in nearly every turn (search, lists), and the
+      // round-1 eval had 0 of 56 ellie-mode turns speaking before the whole reply was ready.
+      if (voiceAppTurn && !reused && !racing && (step === 0 && voiceDraft || step > 0 && usedTools)) {
+        // The phone speaks finished sentences of this step as they arrive (Ellie Live).
         let itemId: string | undefined;
         const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence));
         stream.onText?.(event => { if ((itemId ??= event.itemId) === event.itemId) { liveFirstToken(batch.at(-1)?.requestId); feed(event.delta); } });
@@ -1360,6 +1368,17 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
           outputs.push(out);
         }
         input.push(...outputs);
+        // Voice-app reminders: the tool's own receipt is the answer, so skip the model call that would only reword it
+        // (a whole Gemini request of a free key's 15 a minute, and 1-2 s). Hinglish keeps the model, to answer in kind.
+        const receipts = toolResults.slice(-calls.length);
+        if (voiceAppTurn && !finishWithoutTools && !HINGLISH.test(messages)
+          && calls.every(c => c.name === "set_reminder" || c.name === "cancel_reminder")
+          && receipts.every(r => r.name === "cancel_reminder" ? r.output.startsWith("Cancelled: ") : r.output.startsWith("Set for "))) {
+          reply = calls.map((c, i) => receipts[i].name === "cancel_reminder" ? receipts[i].output
+            : `Done, reminder set for ${spokenTime(receipts[i].output.slice(8).replace(/ \(id \w+\)\.$/, ""))}: ${reminderText(c.arguments)}.`).join(" ");
+          liveStep(batch.at(-1)?.requestId, "reply from the reminder receipt, no final model call");
+          break;
+        }
         continue;
       }
 

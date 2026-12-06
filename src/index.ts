@@ -372,7 +372,8 @@ async function drain(key: string, queue: { busy: boolean; pending: Queued[] }): 
       const failure = limited ? "My AI provider is limiting requests right now. Please try again later."
         : err && typeof err === "object" && "status" in err && err.status === 503 ? "My AI provider is temporarily overloaded. Your request didn't finish. Please try again shortly."
         : "Something went wrong on my end. Try again in a minute?";
-      settleLive(last.key.id,limited?"The AI provider is rate limiting requests":`Ellie failed to answer: ${err instanceof Error?err.message:String(err)}`,true);
+      // The phone speaks the same short explanation instead of failing silently.
+      settleLive(last.key.id,failure,false,limited?"The AI provider is rate limiting requests":`Ellie failed to answer: ${err instanceof Error?err.message:String(err)}`);
       let delivered = false;
       await sendText(chatJid, failure).then(()=>{delivered=true;}).catch(() => {});
       if (last.source === "microphone" && last.microphone) microphoneReply(user.id,last.key.id!,failure,Date.now()-last.microphone.doneAt,delivered);
