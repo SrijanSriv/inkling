@@ -53,6 +53,8 @@ const remindersOf = (jid: string) => readSealedJson<Rem[]>(path.join(config.data
 // Which test user the next turn belongs to: the endpoint is owner-only, so the harness says who is speaking.
 let current = users[0];
 const sentElsewhere: string[] = [];
+// Reminder tool calls of the current turn, kept with its result to tell a wrong time from a wrong tool.
+let toolLog: string[] = [];
 const actionsFor = (jid: string, name: string) => ({
   react: async () => {}, poll: async (q: string) => { sentElsewhere.push(`poll: ${q}`); },
   sendGoogleLink: async () => { sentElsewhere.push("google link"); }, pollResults: () => "No polls.",
@@ -63,7 +65,7 @@ const actionsFor = (jid: string, name: string) => ({
   resendMedia: async () => "Nothing to resend.", linkPersonal: async () => { sentElsewhere.push("link personal"); },
   setLocation: async (p: string) => `Saved ${p}.`,
   reminders: {
-    add: (text: string, when: string, rep: any, urgent: boolean) => addReminder(jid, name, text, when, rep, tz, urgent),
+    add: (text: string, when: string, rep: any, urgent: boolean) => { toolLog.push(`reminder add "${text}" at ${when} ${rep}`); return addReminder(jid, name, text, when, rep, tz, urgent); },
     list: () => listReminders(jid), cancel: (id: string) => cancelReminder(jid, id),
   },
 });
@@ -93,7 +95,7 @@ await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/turn`;
 
 type TurnResult = { scenario: string; kind: string; run: number; turn: number; ok: boolean; failures: string[]; error?: string;
-  firstWordsMs?: number; firstStatusMs?: number; replyMs: number; streamedFirst: boolean; reply: string; statuses: string[] };
+  tools: string[]; firstWordsMs?: number; firstStatusMs?: number; replyMs: number; streamedFirst: boolean; reply: string; statuses: string[] };
 const results: TurnResult[] = [];
 
 async function turn(text: string, heard?: string) {
@@ -131,10 +133,15 @@ for (let r = 0; r < repeat; r++) for (const s of chosen) {
   current = users.find(u => u.id === `eval-${runTag}-${s.id}-${r}`)!;
   const jid = `${current.phone}@s.whatsapp.net`;
   for (const [i, t] of s.turns.entries()) {
+    const before = JSON.stringify(remindersOf(jid));
+    toolLog = [];
     const out = await turn(t.say, t.heard);
     const seen = { reply: out.reply, statuses: out.statuses, reminders: remindersOf(jid), tz };
     const failures = out.error ? [`error: ${out.error}`] : (t.checks ?? []).map(c => c(seen)).filter((x): x is string => !!x);
-    results.push({ scenario: s.id, kind: s.kind, run: r, turn: i, ok: !failures.length, failures, ...out });
+    // On every turn: a reply that says a reminder was made, changed or cancelled when the reminders did not change.
+    const claim = /\b(i'?ve|i have|i just|i'?ll|done|got it)\b[^.!?]{0,40}\b(updated|changed|moved|cancell?ed|removed|deleted|set|remind you)\b/i.exec(out.reply);
+    if (!out.error && claim && JSON.stringify(seen.reminders) === before) failures.push(`claims "${claim[0]}" with nothing done`);
+    results.push({ scenario: s.id, kind: s.kind, run: r, turn: i, ok: !failures.length, failures, tools: [...toolLog], ...out });
     process.stdout.write(`${failures.length ? "✗" : "✓"} ${s.id}#${i} ${Math.round(out.firstWordsMs ?? out.replyMs)} ms${failures.length ? "  " + failures.join("; ").slice(0, 160) : ""}\n`);
     await new Promise(res => setTimeout(res, gapMs));
   }
