@@ -167,7 +167,7 @@ for (let r = 0; r < repeat; r++) for (const s of chosen) {
     toolLog = [];
     const out = await turn(t.say, t.heard);
     // A held turn is checked on the answer it later sent to WhatsApp.
-    const seen = { reply: out.laterReply ?? out.reply, statuses: out.statuses, reminders: remindersOf(jid), tz };
+    const seen = { reply: out.laterReply ?? out.reply, statuses: out.statuses, reminders: remindersOf(jid), tz, webSearch: config.webSearch };
     const failures = out.error ? [`error: ${out.error}`] : (t.checks ?? []).map(c => c(seen)).filter((x): x is string => !!x);
     // On every turn: a reply that says a reminder was made, changed or cancelled when the reminders did not change.
     const claim = /\b(i'?ve|i have|i just|i'?ll|done|got it)\b[^.!?]{0,40}\b(updated|changed|moved|cancell?ed|removed|deleted|set|remind you)\b/i.exec(seen.reply);
