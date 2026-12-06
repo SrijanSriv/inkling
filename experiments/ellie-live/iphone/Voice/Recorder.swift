@@ -18,6 +18,8 @@ final class Recorder {
     let keepsAudio: Bool
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
     private var micSamples = 0, ellieSamples = 0
+    /// When the first microphone sample arrived: the start of the audio timeline, for lining up a screen recording.
+    private(set) var firstMicAt: Date?
     private var meta: SavedConversation
     private let lock = NSLock()
 
@@ -35,6 +37,7 @@ final class Recorder {
 
     func mic(_ s: [Float]) {
         lock.lock(); defer { lock.unlock() }
+        if micSamples == 0 { firstMicAt = Date().addingTimeInterval(-Double(s.count) / 16_000) }
         write(s, to: micFile)
         micSamples += s.count
     }

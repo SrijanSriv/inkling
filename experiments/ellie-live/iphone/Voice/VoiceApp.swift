@@ -396,7 +396,7 @@ struct SettingsView: View {
                         Text("LFM (experimental)").tag("lfm")
                     }
                     .onChange(of: settings.voice) { VoiceModels.shared.warmUp() }
-                    Toggle("Start answers with \u{201C}uhm\u{201D}", isOn: $settings.startWithUm)
+                    Toggle("Fillers before answers (\u{201C}uhm\u{201D}, \u{201C}so\u{201D})", isOn: $settings.startWithUm)
                     if settings.voice == "lfm" {
                         Picker("Notes written by", selection: $settings.notes) {
                             Text("Apple").tag("apple")
@@ -425,8 +425,10 @@ struct SettingsView: View {
                 }
                 Section {
                     Toggle("Save conversations", isOn: $settings.saveConversations)
+                    Toggle("Record the screen too", isOn: $settings.recordScreen)
+                        .disabled(!settings.saveConversations || !settings.keepAudio)
                 } footer: {
-                    Text("Both voices and the transcript stay on this phone. Others nearby are recorded too, so ask them first.")
+                    Text("Both voices and the transcript stay on this phone. Others nearby are recorded too, so ask them first. Screen recordings get the conversation's sound (Ellie as she was played, and your microphone) and go to Photos too; they need \u{201C}Keep audio\u{201D} on.")
                 }
             }
             .navigationTitle("Settings")

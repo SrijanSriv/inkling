@@ -195,7 +195,7 @@ final class VoiceModels: ObservableObject {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-v7-\(Self.voice)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // The hums are recorded files: srijan picked them by ear (`Ack`), so they are played exactly as heard.
-        for h in Ack.hums {
+        for h in Ack.hums + [Ack.so] {
             guard let url = Bundle.main.url(forResource: h, withExtension: "f32"), let d = try? Data(contentsOf: url) else {
                 Diag.log("hum \(h) missing from the app"); continue
             }
@@ -249,6 +249,7 @@ final class VoiceSession: ObservableObject {
     private var request: Task<Void, Never>?
     private var speech: Task<Void, Never>?
     private var recorder: Recorder?
+    private var screen: ScreenRecording?
     private let notes = NotesKeeper()
     /// The hum (or waiting phrase) said for the turn being answered: the answer plays after it instead of cutting it off.
     private var openerSaid: String?
@@ -301,6 +302,7 @@ final class VoiceSession: ObservableObject {
                 phase = .failed("Ellie can't hear you. Turn on the microphone for Ellie in the Settings app.")
                 return
             }
+            if settings.recordScreen, settings.saveConversations, settings.keepAudio { screen = ScreenRecording(); screen?.start() }
             try await VoiceModels.shared.load { [weak self] s in self?.phase = .loading(s) }
             try configureAudio()
             if settings.saveConversations { recorder = try Recorder(keepAudio: settings.keepAudio) }
@@ -362,6 +364,8 @@ final class VoiceSession: ObservableObject {
         frames?.finish()
         frames = nil
         pipeline?.cancel()
+        screen?.stop(into: recorder?.dir, audioStarted: recorder?.firstMicAt)
+        screen = nil
         recorder?.finish(captions: captions)
         notes.clear()
         recorder = nil
@@ -775,16 +779,17 @@ final class VoiceSession: ObservableObject {
         // The moment the turn ends (Kokoro voice only): a hum on a turn that gets a real answer, else
         // "yeah" to a statement. A revised turn (they spoke again while she thought) already had its own.
         let kind = lfm == nil && !revising ? Openers.kind(of: words) : nil
-        let hum = kind != nil && settings.startWithUm ? Ack.next() : nil
-        // With the um switched off, an answer starts with nothing (not "yeah" in its place).
-        let ack = hum ?? (lfm == nil && !revising && kind == nil ? Backchannel.pick(for: words, using: &rng) : nil)
+        let fillers = settings.startWithUm
+        let hum = kind != nil && fillers ? Ack.next() : nil
+        // With fillers switched off, nothing comes before the answer: no um, no "yeah", no "so", no waiting phrase.
+        let ack = hum ?? (fillers && lfm == nil && !revising && kind == nil ? Backchannel.pick(for: words, using: &rng) : nil)
         openerSaid = hum  // the answer waits for the hum to finish instead of cutting it off
         draftNote = (turnCount % 2 == 1) ? "draft on, none fired" : "draft off"
         if let a = ack, let s = VoiceModels.shared.fillers[a] {
             Diag.log("\(kind == nil ? "backchannel" : a) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             play(s)
         }
-        if lfm == nil { bridge() }
+        if lfm == nil, fillers { bridge(so: hum != nil) }
         // A draft started while they finished goes with the turn when it was made from the same words and
         // interruption note; the Pi checks its own context too. Case and punctuation from the recognizer don't count.
         var askText = words, draftId: String?
@@ -881,17 +886,19 @@ final class VoiceSession: ObservableObject {
         }
     }
 
-    /// While the answer is slow: "let me think" 3 s after the turn ended, and a different phrase at 8 s, in plain
-    /// words Kokoro says well. Fast answers get nothing; tools say their own status line, which ends the wait.
-    /// The old hums ("hmm", "umm") came out as noise ("Ah, shoot", "Huh?", 17:54 call).
-    private func bridge() {
+    /// While the answer is slow: after the um, "so" 1.8 s after the turn ended, "let me think" at 3 s, and a
+    /// different phrase at 8 s, in plain words Kokoro says well. Fast answers get nothing; tools say their own status
+    /// line, which ends the wait. The old hums ("hmm", "umm") came out as noise ("Ah, shoot", "Huh?", 17:54 call).
+    /// Real answers started a median 3.0 s after the end of speech (22 in the 2026-12-06 calls), and the um ends
+    /// near 1.0 s: the "so" goes in the middle of that silence. An answer that arrives during it waits for it.
+    private func bridge(so: Bool) {
         let turn = turnCount, ended = lastVoiced  // speaking again starts a new wait
         Task { [weak self] in
             var said: String?
-            for at in [3.0, 8.0] {
+            for at in (so ? [1.8] : []) + [3.0, 8.0] {
                 try? await Task.sleep(for: .seconds(max(0, at - Date().timeIntervalSince(ended))))
                 guard let self, self.turnCount == turn, self.lastVoiced == ended, self.phase == .thinking else { return }
-                let f = said == nil ? Bridges.phrases[0] : Bridges.phrases.dropFirst().filter { $0 != said }.randomElement()!
+                let f = at == 1.8 ? Ack.so : said == nil || said == Ack.so ? Bridges.phrases[0] : Bridges.phrases.dropFirst().filter { $0 != said }.randomElement()!
                 guard let s = VoiceModels.shared.fillers[f] else { return }
                 Diag.log("waiting phrase after \(Int(Date().timeIntervalSince(self.lastVoiced) * 1000)) ms (\(f))")
                 self.openerSaid = f  // the answer waits for it to finish: cut off, it was half a word (20:41 call)
@@ -1253,6 +1260,10 @@ enum Ack {
     // 0.5 s): picked by srijan by ear from results/um-choices.m4a on 2026-12-06 over hum-4 ("the hums sound not
     // very natural still"). Rebuild with make_um_samples.py (um-uhm-rise.wav, 30 ms of silence before, 20 after).
     static let hums = ["um-rise"]
+    // "So", said when the answer is still coming after the um: Kokoro's "and so..." cut from its first sound, the
+    // vowel held a little, settling in pitch, with a 0.18 s fade so it trails off instead of stopping (0.42 s).
+    // Picked from results/so-choices.m4a, made by make_so_samples.py (so-held-fall.wav).
+    static let so = "so"
     @MainActor private static var turn = 0
     @MainActor static func next() -> String { defer { turn += 1 }; return hums[turn % hums.count] }
 }
