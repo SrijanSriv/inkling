@@ -128,14 +128,15 @@ let coolUntil = 0;
 // hits its daily limit is skipped until the reset, and the request goes to the next one at once.
 const spent = new Map<string, number>();
 const chain = () => [config.liveModel, ...config.liveModels].filter((m): m is string => !!m);
-function usable(model: string): string {
+/** The first voice model from `model` on that isn't resting after a rate limit; undefined when all are. */
+function usable(model: string): string | undefined {
   const list = chain(), from = list.indexOf(model), now = Date.now();
   if (from < 0) return model;
-  return list.slice(from).find(m => (spent.get(m) ?? 0) <= now) ?? model;
+  return list.slice(from).find(m => (spent.get(m) ?? 0) <= now);
 }
 async function counted<P extends { model?: unknown }, T>(params: P, call: (params: P) => Promise<T>): Promise<T> {
   const asked = String(params.model);
-  let model = usable(asked);
+  let model = usable(asked) ?? asked;
   for (;;) {
     sent.push(Date.now());
     try { return await call({ ...params, model }); }
@@ -143,12 +144,11 @@ async function counted<P extends { model?: unknown }, T>(params: P, call: (param
       if (!(error instanceof OpenAI.APIError) || error.status !== 429) throw error;
       const said = /retry in ([\d.]+)\s*s/i.exec(error.message)?.[1];
       const ms = said ? Number(said) * 1000 : 60_000;
-      if (/PerDay/i.test(error.message) || ms >= 3_600_000) {
-        spent.set(model, Date.now() + Math.min(ms, 24 * 3_600_000));
-        const next = usable(asked);
-        log.warn({ model, next: next === model ? undefined : next, resetMinutes: Math.round(ms / 60_000) }, "gemini daily limit reached");
-        if (next !== model) { model = next; continue; }
-      }
+      // Per-minute limits are per model too: skip this one for the wait it asks, and try the next voice model now.
+      spent.set(model, Date.now() + Math.min(ms, 24 * 3_600_000));
+      const next = usable(asked);
+      log.warn({ model, next: next === model ? undefined : next, resetSeconds: Math.round(ms / 1000), daily: /PerDay/i.test(error.message) }, "gemini rate limit");
+      if (next && next !== model) { model = next; continue; }
       coolUntil = Date.now() + Math.min(ms, 600_000);
       throw error;
     }

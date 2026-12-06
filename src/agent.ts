@@ -1365,6 +1365,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
           if(toolFailed(result))recordIssue(chat.id,"tool_failed");
           toolResults.push(result);
           trackTool(turn, call.name, started, toolFailed(result));
+          if (voiceAppTurn) liveStep(batch.at(-1)?.requestId, `${call.name} ${Date.now() - started}ms`);
           outputs.push(out);
         }
         input.push(...outputs);
