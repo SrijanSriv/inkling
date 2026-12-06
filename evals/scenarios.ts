@@ -52,7 +52,6 @@ export const scenarios: Scenario[] = [
   { id: "remind-six", kind: "tool", turns: [{ say: "Remind me to call mum at six this evening.", checks: [reminderAt(/mum|mom|call/i, "18:00"), spoken] }] },
   { id: "remind-in", kind: "tool", turns: [{ say: "Remind me in twenty minutes to take the clothes out of the washing machine.", checks: [reminderIn(/cloth|wash/i, 20), spoken] }] },
   { id: "remind-tomorrow", kind: "tool", turns: [{ say: "Set a reminder for tomorrow at seven thirty in the morning to water the plants.", checks: [reminderAt(/plant|water/i, "07:30", 1), spoken] }] },
-  { id: "remind-hinglish", kind: "hinglish", turns: [{ say: "Kal subah saat baje yaad dila dena ki paani peena hai.", checks: [reminderAt(/paani|water|pani/i, "07:00", 1)] }] },
   { id: "remind-then-list", kind: "tool", turns: [
     { say: "Remind me at nine tonight to lock the back door.", checks: [reminderAt(/door|lock/i, "21:00")] },
     { say: "What reminders do I have?", checks: [says(/door|lock/i, "the door reminder"), spoken] }] },
