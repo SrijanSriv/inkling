@@ -117,7 +117,8 @@ function next(){i=trials.findIndex(t=>!(t.id in done));heard=[0,0];stop();
  $('note').textContent='';enable()}
 function enable(){const ok=heard[0]&&heard[1];for(const k of['k0','kn','k1'])$(k).disabled=!ok}
 function stop(){audio.pause();playing=-1;$('p0').classList.remove('playing');$('p1').classList.remove('playing')}
-function play(s){if(i<0)return;if(playing==s){stop();return}stop();audio.src=trials[i].files[s];audio.play();playing=s;$('p'+s).classList.add('playing');
+audio.onerror=()=>{stop();$('note').textContent='That clip did not load. Reload the page (your answers are kept).'};
+function play(s){if(i<0)return;if(playing==s){stop();return}stop();audio.src=trials[i].files[s];audio.play().catch(e=>{$('note').textContent='Could not play: '+e.message+'. Reload the page (your answers are kept).'});playing=s;$('p'+s).classList.add('playing');
  audio.onended=()=>{heard[s]=1;stop();enable()}}
 async function pick(c){if(i<0||!(heard[0]&&heard[1]))return;const t=trials[i];
  done[t.id]={pick:c,winner:c=='n'?null:t.conds[+c],at:new Date().toISOString()};
@@ -135,6 +136,23 @@ class Handler(SimpleHTTPRequestHandler):
         (OUT / "answers.json").write_text(json.dumps(data, indent=1))
         self.send_response(204); self.end_headers()
     def log_message(self, *a): pass
+    def do_GET(self):
+        # Safari plays audio only from a server that answers byte ranges; http.server does not.
+        rng = self.headers.get("Range")
+        f = OUT / self.path.lstrip("/").split("?")[0]
+        if not rng or not rng.startswith("bytes=") or not f.is_file() or ".." in self.path: return super().do_GET()
+        size = f.stat().st_size
+        a, _, b = rng[6:].split(",")[0].partition("-")
+        start, end = (size - int(b), size - 1) if not a else (int(a), min(int(b) if b else size - 1, size - 1))
+        if start >= size: self.send_error(416); return
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(str(f)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        with f.open("rb") as h:
+            h.seek(start); self.wfile.write(h.read(end - start + 1))
 
 if __name__ == "__main__":
     if sys.argv[1] == "build": build()
