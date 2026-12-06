@@ -1260,8 +1260,9 @@ enum Ack {
     // 0.5 s): picked by srijan by ear from results/um-choices.m4a on 2026-12-06 over hum-4 ("the hums sound not
     // very natural still"). Rebuild with make_um_samples.py (um-uhm-rise.wav, 30 ms of silence before, 20 after).
     static let hums = ["um-rise"]
-    // "So", said when the answer is still coming after the um: Kokoro's "and so..." cut from its first sound, the
-    // vowel held a little, settling in pitch, with a 0.18 s fade so it trails off instead of stopping (0.42 s).
+    // "So", said when the answer is still coming after the um: Kokoro's own "So..." said alone (cut out of "and
+    // so..." it lost its "s" and was heard as "though"), the vowel held a little, settling in pitch, with a 0.18 s
+    // fade so it trails off instead of stopping (0.58 s).
     // Picked from results/so-choices.m4a, made by make_so_samples.py (so-held-fall.wav).
     static let so = "so"
     @MainActor private static var turn = 0

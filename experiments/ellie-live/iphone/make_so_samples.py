@@ -1,7 +1,7 @@
-"""Candidate "so"s, said when an answer is slow after the "uhm", in Ellie's Kokoro voice (af_heart). Each is said
-as "And so..." with nothing after it, and cut from its first sound to where Kokoro's own fade ends, so it trails off
-as a "so" does when more is coming, instead of stopping dead. Inside a sentence ("And so, the thing is") the
-trail ran into the next word: Whisper heard "So the...".
+"""Candidate "so"s, said when an answer is slow after the "uhm", in Ellie's Kokoro voice (af_heart). Each is Kokoro's
+own "So..." said on its own, from its first sound to where it fades, with the end faded further so it trails off
+instead of stopping dead. Cut out of "And so..." (as the um is), the cut fell after the "s": the files started
+voiced, with no hiss above 4 kHz, and were heard as "though" with its start missing (srijan, 2026-12-06).
 
   ../cascade/.venv/bin/python make_so_samples.py   -> ../results/so-<name>.wav, so-choices.m4a
 """
@@ -16,9 +16,9 @@ OUT = m.OUT
 
 def so(hold: int, contour: list[tuple[float, float]] | None, tail: float, speed=0.95):
     phonemes = "sˈoʊ"
-    ps = f"{CARRIER[0]} {phonemes}…"
+    ps = f"{phonemes}…"
     d.hold.clear(); d.span.clear()
-    start = len(CARRIER[0]) + 2
+    start = 1                                # model input position of the "s" (0 is the start token)
     if hold: d.hold[start + phonemes.index("o")] = hold
     where["um"] = (start, len(phonemes))
     def shaped(*a, **k):
@@ -32,13 +32,13 @@ def so(hold: int, contour: list[tuple[float, float]] | None, tail: float, speed=
     audio = d.KPipeline.infer(d.pipe.model, ps, d.pipe.load_voice("af_heart"), speed).audio.numpy()
     d.pipe.model.predictor.F0Ntrain = d.f0n
     dur = seen["d"]; pos = lambda i: sum(dur[:i]) * FRAME
-    a = pos(start)
-    x = audio[a:].astype(np.float32)
+    x = audio.astype(np.float32)             # the whole of it: nothing cut at the front
     # Kokoro's "so" drops 20 dB in 40 ms at its end, which sounds cut off, then 0.35 s of near-silence follows.
     # Keep up to where it is 40 dB down, then fade the last `tail` seconds of sound so it trails off.
     W = 240; r = np.array([np.sqrt((x[i:i + W] ** 2).mean()) for i in range(0, len(x) - W, W)])
+    on = np.where(r > r.max() / 300)[0]      # from the first audible frame (the hiss is quiet), to 40 dB down at the end
     end = (np.where(r > r.max() / 100)[0][-1] + 1) * W
-    x = x[:end + int(0.02 * SR)]
+    x = x[max(0, on[0] * W - int(0.01 * SR)):end + int(0.02 * SR)]
     f = int(0.01 * SR); x[:f] *= np.linspace(0, 1, f)
     g = int(tail * SR); x[-g:] *= np.cos(np.linspace(0, np.pi / 2, g)) ** 1.5
     d.hold.clear(); d.span.clear(); where.clear()
