@@ -70,6 +70,29 @@ const HINGLISH = /\b(?:yaad|dila\w*|kal|subah|shaam|raat|baje|karna|karo|hai|muj
 /** "Tue 5 Jan, 21:00" reads as "twenty-one hundred" aloud; say "Tue 5 Jan, 9 PM". */
 const spokenTime = (t: string) => t.replace(/\b(\d{1,2}):(\d{2})\b/g, (_, h, m) =>
   `${Number(h) % 12 || 12}${m === "00" ? "" : `:${m}`} ${Number(h) < 12 ? "AM" : "PM"}`);
+/** "eggs, bread and coffee" */
+const spokenList = (items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+/** A spoken reply built from a tool's own receipt, for voice-app tools whose result needs no rewording; else undefined. */
+export function receiptReply(call: OpenAI.Responses.ResponseFunctionToolCall, r: ToolResult): string | undefined {
+  let args: Record<string, unknown> = {};
+  try { args = JSON.parse(call.arguments); } catch { return; }
+  const list = typeof args.list === "string" ? args.list.trim() : "";
+  if (r.name === "cancel_reminder" && r.output.startsWith("Cancelled: ")) return r.output;
+  if (r.name === "set_reminder" && r.output.startsWith("Set for "))
+    return `Done, reminder set for ${spokenTime(r.output.slice(8).replace(/ \(id \w+\)\.$/, ""))}: ${reminderText(call.arguments)}.`;
+  if (r.name === "list_add" && list && /^Added \d+\./.test(r.output)) {
+    const items = Array.isArray(args.items) ? args.items.map(String) : [];
+    const added = Number(/^Added (\d+)/.exec(r.output)![1]);
+    if (added === 0) return `Those are already on your ${list} list.`;
+    // Some were already there: the model says which, rather than this claiming all were added.
+    return added === items.length ? `Added ${spokenList(items)} to your ${list} list.` : undefined;
+  }
+  if (r.name === "list_show" && list && r.output.toLowerCase().startsWith(`${list.toLowerCase()}:`)) {
+    const open = r.output.split("\n").slice(1).filter(l => l.startsWith("- ")).map(l => l.slice(2));
+    if (/: empty$/.test(r.output.split("\n")[0])) return `Your ${list} list is empty.`;
+    return open.length ? `Your ${list} list has ${spokenList(open)}.` : `Everything on your ${list} list is ticked off.`;
+  }
+}
 const reminderText = (args: string) => { try { return String(JSON.parse(args).text ?? "").trim().replace(/[.!]+$/, ""); } catch { return ""; } };
 
 async function quickAck(text: string, turn: Turn): Promise<{ react: boolean; emoji: string }> {
@@ -1372,12 +1395,11 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
         // Voice-app reminders: the tool's own receipt is the answer, so skip the model call that would only reword it
         // (a whole Gemini request of a free key's 15 a minute, and 1-2 s). Hinglish keeps the model, to answer in kind.
         const receipts = toolResults.slice(-calls.length);
-        if (voiceAppTurn && !finishWithoutTools && !HINGLISH.test(messages)
-          && calls.every(c => c.name === "set_reminder" || c.name === "cancel_reminder")
-          && receipts.every(r => r.name === "cancel_reminder" ? r.output.startsWith("Cancelled: ") : r.output.startsWith("Set for "))) {
-          reply = calls.map((c, i) => receipts[i].name === "cancel_reminder" ? receipts[i].output
-            : `Done, reminder set for ${spokenTime(receipts[i].output.slice(8).replace(/ \(id \w+\)\.$/, ""))}: ${reminderText(c.arguments)}.`).join(" ");
-          liveStep(batch.at(-1)?.requestId, "reply from the reminder receipt, no final model call");
+        const spokenReceipts = voiceAppTurn && !finishWithoutTools && !HINGLISH.test(messages)
+          ? calls.map((c, i) => receiptReply(c, receipts[i])) : [];
+        if (spokenReceipts.length && spokenReceipts.every(Boolean)) {
+          reply = spokenReceipts.join(" ");
+          liveStep(batch.at(-1)?.requestId, "reply from the tool receipt, no final model call");
           break;
         }
         continue;

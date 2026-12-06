@@ -2,7 +2,7 @@ import type OpenAI from "openai";
 import { config, type User } from "./config.js";
 import type { Turn } from "./store.js";
 
-const COMMON = new Set(["remember", "forget", "recall", "set_reminder", "list_reminders", "cancel_reminder", "music_control", "open_link", "recommend"]);
+const COMMON = new Set(["remember", "forget", "recall", "set_reminder", "list_reminders", "cancel_reminder", "list_add", "list_show", "list_update", "music_control", "open_link", "recommend"]);
 export const VOICE_MORE_TOOLS = "voice_more_tools";
 export const VOICE_DRAFT_RULE = '\nThis first step is conversation-only. Reply naturally if the supplied context is sufficient. If you need ANY action, current lookup, older-memory lookup, or another ability, reply with exactly <VOICE_TOOLS> and nothing else. That internal marker loads your permitted tools; it is not shown to the person. Never invent current facts or say an ability is unavailable without loading tools first. Never claim an action occurred. Do not output tool names, arguments or command JSON.';
 
