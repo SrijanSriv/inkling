@@ -40,6 +40,8 @@ export const config = {
   liveModel: process.env.INKLING_LIVE_MODEL || undefined,
   /** Voice-app turns only: send a second identical model request when the first is silent this long (0 = never). */
   liveHedgeMs: Number(process.env.INKLING_LIVE_HEDGE_MS ?? 0),
+  /** Speculative voice drafts stop once this many Gemini requests went out in the last minute (free keys allow 15). */
+  liveDraftMaxPerMinute: Number(process.env.INKLING_LIVE_DRAFT_MAX_PER_MINUTE ?? 9),
   whisperSecret: process.env.INKLING_WHISPER_SECRET || undefined,
   micSource: process.env.INKLING_MIC_SOURCE || undefined,
   micWarmInput: process.env.INKLING_MIC_WARM_INPUT === "true",
