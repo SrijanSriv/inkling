@@ -56,7 +56,7 @@ final class Settings: ObservableObject {
     @Published var recordScreen: Bool { didSet { defaults.set(recordScreen, forKey: "recordScreen") } }
 
     init() {
-        url = defaults.string(forKey: "url") ?? ""
+        url = defaults.string(forKey: "url") ?? ""  // the Pi's address, set once in Settings
         saveConversations = defaults.object(forKey: "save") as? Bool ?? true
         hasSecret = Keychain.read() != nil
         mode = defaults.string(forKey: "mode") ?? "ellie"
