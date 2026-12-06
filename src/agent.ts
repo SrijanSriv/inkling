@@ -1262,8 +1262,10 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
         ? hedgedStream(request, config.liveHedgeMs, signal)
         : request(signal);
       // While racing a draft, nothing streams: the draft may win with other words.
-      if (voiceAppTurn && step === 0 && voiceDraft && !reused && !racing) {
-        // The phone speaks finished sentences of this conversation-only step as they arrive (Ellie Live).
+      // The answer step after tools ran is streamed too: it is the reply in nearly every turn (search, lists), and the
+      // round-1 eval had 0 of 56 ellie-mode turns speaking before the whole reply was ready.
+      if (voiceAppTurn && !reused && !racing && (step === 0 && voiceDraft || step > 0 && usedTools)) {
+        // The phone speaks finished sentences of this step as they arrive (Ellie Live).
         let itemId: string | undefined;
         const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence));
         stream.onText?.(event => { if ((itemId ??= event.itemId) === event.itemId) { liveFirstToken(batch.at(-1)?.requestId); feed(event.delta); } });
