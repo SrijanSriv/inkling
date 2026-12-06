@@ -28,12 +28,13 @@ for part, label in ((1, "single replies"), (2, "whole conversations")):
         w = {c: sum(a["winner"] == c for a in rows) for c in pair}
         same = sum(a["winner"] is None for a in rows)
         n = w[pair[0]] + w[pair[1]]
-        tests.append((f"part {part} {pair[0]} vs {pair[1]}", binom(w[pair[0]], n)))
+        if rows: tests.append((f"part {part} {pair[0]} vs {pair[1]}", binom(w[pair[0]], n)))
         print(f"  {pair[0]} vs {pair[1]}: {w[pair[0]]} to {w[pair[1]]}, {same} the same, n={len(rows)}, p={tests[-1][1]:.3f}")
 
-# Six tests at once: random answers alone give one p under 0.05 about a quarter of the time. Holm keeps that at 5%.
+# Up to six tests at once: random answers alone give one p under 0.05 about a quarter of the time. Holm keeps that at
+# 5%, over the comparisons that have answers.
 held, worst = sorted(tests, key=lambda x: x[1]), 0.0
-print("\nafter Holm's correction for six tests:")
+print(f"\nafter Holm's correction for {len(held)} tests:")
 for k, (name, pv) in enumerate(held):
     worst = max(worst, min(1.0, pv * (len(held) - k)))
     print(f"  {name}: p={worst:.3f}{'  <- a real difference' if worst < 0.05 else ''}")

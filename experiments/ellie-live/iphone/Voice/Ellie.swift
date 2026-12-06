@@ -47,10 +47,13 @@ final class Settings: ObservableObject {
     @Published var keepAudio: Bool { didSet { defaults.set(keepAudio, forKey: "keepAudio") } }
     /// A conversation ends by itself after this many minutes with nobody speaking (0: never).
     @Published var silenceMinutes: Int { didSet { defaults.set(silenceMinutes, forKey: "silenceMinutes") } }
-    /// Fillers before an answer: the "uhm" (Ack), "so" when the answer is slow, "yeah" to a statement, and the
+    /// Fillers before an answer: the "uhm" (Ack, also under `sayUm`), "so" when the answer is slow, "yeah" to a statement, and the
     /// waiting phrases. On by default; off, it is just the person speaking and Ellie answering. The stored key keeps
     /// its old name so the choice survives the update.
     @Published var startWithUm: Bool { didSet { defaults.set(startWithUm, forKey: "startWithUm") } }
+    /// The "uhm" the moment the person stops, under the fillers switch. Off by default: heard on every answer it
+    /// grated (srijan, 2026-12-06), and in the listening test the old bank's "Hmm," after it doubled the hesitation.
+    @Published var sayUm: Bool { didSet { defaults.set(sayUm, forKey: "sayUm") } }
     /// Record the screen during each conversation, with the conversation's audio laid over it (ScreenRecording). Off
     /// by default. Needs the conversation's audio kept.
     @Published var recordScreen: Bool { didSet { defaults.set(recordScreen, forKey: "recordScreen") } }
@@ -70,6 +73,7 @@ final class Settings: ObservableObject {
         keepAudio = defaults.object(forKey: "keepAudio") as? Bool ?? true
         silenceMinutes = defaults.object(forKey: "silenceMinutes") as? Int ?? 3
         startWithUm = defaults.object(forKey: "startWithUm") as? Bool ?? true
+        sayUm = defaults.object(forKey: "sayUm") as? Bool ?? false
         recordScreen = defaults.object(forKey: "recordScreen") as? Bool ?? false
         importDroppedSecret()
     }

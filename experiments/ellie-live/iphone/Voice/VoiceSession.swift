@@ -785,7 +785,7 @@ final class VoiceSession: ObservableObject {
         // "yeah" to a statement. A revised turn (they spoke again while she thought) already had its own.
         let kind = lfm == nil && !revising ? Openers.kind(of: words) : nil
         let fillers = settings.startWithUm
-        let hum = kind != nil && fillers ? Ack.next() : nil
+        let hum = kind != nil && fillers && settings.sayUm ? Ack.next() : nil
         // With fillers switched off, nothing comes before the answer: no um, no "yeah", no "so", no waiting phrase.
         let ack = hum ?? (fillers && lfm == nil && !revising && kind == nil ? Backchannel.pick(for: words, using: &rng) : nil)
         openerSaid = hum  // the answer waits for the hum to finish instead of cutting it off
@@ -794,7 +794,8 @@ final class VoiceSession: ObservableObject {
             Diag.log("\(kind == nil ? "backchannel" : a) \(Int(Date().timeIntervalSince(lastVoiced) * 1000)) ms after end of speech")
             play(s)
         }
-        if lfm == nil, fillers { bridge(so: hum != nil) }
+        // A slow answer still gets its "so" at 1.8 s without the uhm before it.
+        if lfm == nil, fillers { bridge(so: kind != nil) }
         // A draft started while they finished goes with the turn when it was made from the same words and
         // interruption note; the Pi checks its own context too. Case and punctuation from the recognizer don't count.
         var askText = words, draftId: String?

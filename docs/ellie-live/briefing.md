@@ -52,7 +52,8 @@ The phone runs commit `8168f45` (installed 2026-12-06; the latency merge on top 
 
 Changes from 2026-12-06 that a reviewer should know:
 
-1. Answers start with "uhm" (a Kokoro sample, picked by ear). If no answer has started 1.8 s after the person stops,
+1. Answers can start with "uhm" (a Kokoro sample, picked by ear), off by default since 2026-12-06 ("Start answers with
+   uhm"): heard on every answer it grated. If no answer has started 1.8 s after the person stops,
    ellie says "so" (0.58 s, made from Kokoro's standalone "So..."). Real answers started a median 3.0 s after the end
    of speech (22 answers). The answer always waits for a filler to finish. One setting, "Fillers before answers",
    turns off every filler.

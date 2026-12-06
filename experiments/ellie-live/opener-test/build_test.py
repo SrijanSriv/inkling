@@ -35,14 +35,17 @@ def build():
         if not f.exists(): sf.write(f, np.concatenate([read(f"s{r['session']}t{r['turn']}-q.wav"), gap(0.6), read(f"{name}.wav")]), SR)
         return f"full/{name}.wav"
 
+    um = len(np.fromfile(HERE.parent / "iphone" / "Voice" / "um-rise.f32", dtype=np.float32)) + int(0.25 * SR)
+    # Whole conversations leave out the uhm (and the 0.25 s after it), as the phone does by default from 2026-12-06.
+    # Every clip was levelled as a whole, so cutting by length keeps the rest at the same loudness.
     def session_file(si, c):
-        f = OUT / "full" / f"session{si}-{c}.wav"
+        f = OUT / "full" / f"session{si}-{c}-noum.wav"
         if not f.exists():
             parts = []
             for r in (r for r in rows if r["session"] == si):
-                parts += [read(f"s{si}t{r['turn']}-q.wav"), gap(0.6), read(f"{clip(r, c)}.wav"), gap(0.9)]
+                parts += [read(f"s{si}t{r['turn']}-q.wav"), gap(0.6), read(f"{clip(r, c)}.wav")[um:], gap(0.9)]
             sf.write(f, np.concatenate(parts), SR)
-        return f"full/session{si}-{c}.wav"
+        return f"full/session{si}-{c}-noum.wav"
 
     def trial(kind, a, b, fa, fb, **extra):
         left = rng.random() < 0.5
