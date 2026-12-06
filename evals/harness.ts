@@ -72,6 +72,8 @@ const actionsFor = (jid: string, name: string) => ({
 
 const chatOf = () => { const user = getUsers().find(u => u.id === current.id)!; return { id: user.id, user }; };
 let queue = Promise.resolve();
+// What each turn really ended with, kept by requestId: a held turn's later answer, and the error behind a said-so line.
+const finals = new Map<string, { reply: string; error?: string }>();
 const secret = randomBytes(24).toString("hex");
 const server = liveServer({
   available: () => true,
@@ -82,8 +84,18 @@ const server = liveServer({
       try {
         const reply = await respond(chat, [{ source: "microphone", voiceApp: true, requestId: id, text, images: [], at: new Date(),
           microphone: { doneAt: Date.now(), transcriptionMs: 0 }, from: chat.user.name }], actionsFor(jid, chat.user.name) as any);
+        finals.set(id, { reply });
         settleLive(id, reply);
-      } catch (err) { settleLive(id, `Ellie failed to answer: ${err instanceof Error ? err.message : String(err)}`, true); }
+      } catch (err) {
+        // As index.ts does: a 429 or 503 is spoken as a short explanation, anything else as a general one.
+        const status = err && typeof err === "object" && "status" in err ? (err as any).status : undefined;
+        const message = err instanceof Error ? err.message : String(err);
+        const line = status === 429 ? "My AI provider is limiting requests right now. Please try again later."
+          : status === 503 ? "My AI provider is temporarily overloaded. Your request didn't finish. Please try again shortly."
+          : "Something went wrong on my end. Try again in a minute?";
+        finals.set(id, { reply: line, error: `${status ?? ""} ${message}`.trim() });
+        settleLive(id, line, false, `Ellie failed to answer: ${message}`);
+      }
     });
     return true;
   },
@@ -92,9 +104,13 @@ const server = liveServer({
   record: (text, reply) => { recordVoiceTurn(chatOf(), text, reply); return true; },
 }, secret, 60_000);
 await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
+const HOLD_LINE = "This is taking a while. I'll send the answer to your WhatsApp.";
 const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/turn`;
 
+// replied: a real answer. held: the 10 s holding line, the answer going to WhatsApp. saidSo: a spoken failure line.
+type Outcome = "replied" | "held" | "saidSo" | "failed";
 type TurnResult = { scenario: string; kind: string; run: number; turn: number; ok: boolean; failures: string[]; error?: string;
+  outcome: Outcome; laterReply?: string; laterMs?: number;
   tools: string[]; firstWordsMs?: number; firstStatusMs?: number; replyMs: number; streamedFirst: boolean; reply: string; statuses: string[] };
 const results: TurnResult[] = [];
 
@@ -106,8 +122,9 @@ async function turn(text: string, heard?: string) {
   fetch(url.replace("/v1/turn", "/v1/draft"), { method: "POST", headers, signal: draft.signal,
     body: JSON.stringify({ requestId: draftId, text, ...extra }) }).then(r => r.text()).catch(() => {});
   await new Promise(r => setTimeout(r, endpointMs));
+  const requestId = `eval-${randomBytes(4).toString("hex")}`;
   const res = await fetch(url, { method: "POST", headers,
-    body: JSON.stringify({ requestId: `eval-${randomBytes(4).toString("hex")}`, text, stream: true, draftId, ...extra }) });
+    body: JSON.stringify({ requestId, text, stream: true, draftId, ...extra }) });
   let buf = "", reply = "", error: string | undefined, first: number | undefined, firstStatus: number | undefined, streamedFirst = false;
   const statuses: string[] = [], deltas: string[] = [];
   for await (const chunk of res.body as any) {
@@ -125,7 +142,20 @@ async function turn(text: string, heard?: string) {
   }
   draft.abort();
   if (!res.ok && !error) error = `HTTP ${res.status}`;
-  return { reply, error, firstWordsMs: first, firstStatusMs: firstStatus, replyMs: performance.now() - t0, streamedFirst, statuses };
+  const replyMs = performance.now() - t0;
+  // The live endpoint queues the turn under its own id; the harness only knows its requestId, so match the final by
+  // order: the newest entry once the queue has run.
+  let outcome: Outcome = error ? "failed" : "replied", laterReply: string | undefined, laterMs: number | undefined;
+  if (!error && reply === HOLD_LINE) {
+    outcome = "held";
+    await queue;
+    laterMs = performance.now() - t0;
+  }
+  const fin = [...finals.values()].at(-1);
+  finals.clear();
+  if (outcome === "held") laterReply = fin?.reply;
+  if (!error && fin?.error) { outcome = "saidSo"; error = fin.error; }
+  return { reply, error, outcome, laterReply, laterMs, firstWordsMs: first, firstStatusMs: firstStatus, replyMs, streamedFirst, statuses };
 }
 
 const started = new Date();
@@ -136,13 +166,14 @@ for (let r = 0; r < repeat; r++) for (const s of chosen) {
     const before = JSON.stringify(remindersOf(jid));
     toolLog = [];
     const out = await turn(t.say, t.heard);
-    const seen = { reply: out.reply, statuses: out.statuses, reminders: remindersOf(jid), tz };
+    // A held turn is checked on the answer it later sent to WhatsApp.
+    const seen = { reply: out.laterReply ?? out.reply, statuses: out.statuses, reminders: remindersOf(jid), tz };
     const failures = out.error ? [`error: ${out.error}`] : (t.checks ?? []).map(c => c(seen)).filter((x): x is string => !!x);
     // On every turn: a reply that says a reminder was made, changed or cancelled when the reminders did not change.
-    const claim = /\b(i'?ve|i have|i just|i'?ll|done|got it)\b[^.!?]{0,40}\b(updated|changed|moved|cancell?ed|removed|deleted|set|remind you)\b/i.exec(out.reply);
+    const claim = /\b(i'?ve|i have|i just|i'?ll|done|got it)\b[^.!?]{0,40}\b(updated|changed|moved|cancell?ed|removed|deleted|set|remind you)\b/i.exec(seen.reply);
     if (!out.error && claim && JSON.stringify(seen.reminders) === before) failures.push(`claims "${claim[0]}" with nothing done`);
     results.push({ scenario: s.id, kind: s.kind, run: r, turn: i, ok: !failures.length, failures, tools: [...toolLog], ...out });
-    process.stdout.write(`${failures.length ? "✗" : "✓"} ${s.id}#${i} ${Math.round(out.firstWordsMs ?? out.replyMs)} ms${failures.length ? "  " + failures.join("; ").slice(0, 160) : ""}\n`);
+    process.stdout.write(`${failures.length ? "✗" : "✓"} ${s.id}#${i} ${out.outcome} ${Math.round(out.firstWordsMs ?? out.replyMs)} ms${failures.length ? "  " + failures.join("; ").slice(0, 160) : ""}\n`);
     await new Promise(res => setTimeout(res, gapMs));
   }
 }
@@ -150,7 +181,8 @@ server.close();
 
 // Scorecard.
 const q = (xs: number[], p: number) => { const v = [...xs].sort((a, b) => a - b); return v.length ? Math.round(v[Math.min(v.length - 1, Math.floor(v.length * p))]) : undefined; };
-const ok = results.filter(r => !r.error);
+// Speed counts real answers only: a holding line or a failure line is fast but answers nothing.
+const ok = results.filter(r => r.outcome === "replied");
 const first = ok.map(r => r.firstWordsMs ?? r.replyMs);
 const scen = new Map<string, boolean>();
 for (const r of results) scen.set(`${r.scenario}/${r.run}`, (scen.get(`${r.scenario}/${r.run}`) ?? true) && r.ok);
@@ -162,6 +194,8 @@ const commit = (() => { const m = /inkling-releases\/([0-9a-f]{7})/.exec(realpat
 const summary = {
   commit, endpointMs, started: started.toISOString(), host: execSync("hostname").toString().trim(), model: config.liveModel ?? config.model, repeat,
   turns: results.length, failedRequests: results.filter(r => r.error).length,
+  outcomes: Object.fromEntries((["replied", "held", "saidSo", "failed"] as const).map(o => [o, results.filter(r => r.outcome === o).length])),
+  heldAnswerMs: { p50: q(results.flatMap(r => r.laterMs ?? []), .5), max: q(results.flatMap(r => r.laterMs ?? []), 1) },
   rateLimited: results.filter(r => /\b429\b|RESOURCE_EXHAUSTED/.test(r.error ?? "")).length,
   overloaded: results.filter(r => /\b503\b|UNAVAILABLE|high demand/.test(r.error ?? "")).length,
   firstWords: { n: first.length, p50: q(first, .5), p90: q(first, .9), max: q(first, 1) },
