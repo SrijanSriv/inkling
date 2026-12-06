@@ -48,7 +48,7 @@ ellie as the backend. [architecture.md](architecture.md) says which part runs wh
 
 ## The state on 2026-12-06
 
-The phone runs commit `8168f45` (installed 2026-12-06; the latency merge on top of `ba8a208`, which was `b3c3f7b` before the history rewrite). The Pi runs master at `d63187f` (PR #29), with WhatsApp connected.
+The phone runs commit `8c28b9f` (installed 2026-12-06: the latency merge on top of `ba8a208`, which was `b3c3f7b` before the history rewrite, with the uhm off by default). The Pi runs master at `d63187f` (PR #29), with WhatsApp connected.
 
 Changes from 2026-12-06 that a reviewer should know:
 
