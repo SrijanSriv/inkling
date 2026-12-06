@@ -75,5 +75,8 @@ targets:
       path: Voice/Info.plist
       properties:
         UIBackgroundModes: [audio]
+        # The Pi's address, filled in at build time from ../.env.live (ELLIE_LIVE_PI_URL) by build.sh, so it never
+        # lands in git. Used until an address is saved in Settings.
+        EllieDefaultURL: $(ELLIE_DEFAULT_URL)
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

@@ -335,9 +335,10 @@ final class VoiceSession: ObservableObject {
                     guard let self, self.frames != nil else { return }
                     if !self.engine.isRunning { Diag.log("engine found stopped"); self.restartAfterChange() }
                     // A forgotten conversation would listen (and record) forever: end it after a long silence.
-                    let limit = self.settings.silenceMinutes
-                    if limit > 0, self.phase == .listening || self.phase == .muted, Date().timeIntervalSince(self.lastVoiced) > Double(limit * 60) {
-                        Diag.log("ended after \(limit) min of silence")
+                    // A scripted eval call (--eval) ends 20 s after its last turn, so it saves without anyone tapping.
+                    let limit = self.settings.silenceMinutes, quiet = Eval.on ? 20 : Double(limit * 60)
+                    if limit > 0 || Eval.on, self.phase == .listening || self.phase == .muted, Date().timeIntervalSince(self.lastVoiced) > quiet {
+                        Diag.log(Eval.on ? "eval: ended after 20 s of silence" : "ended after \(limit) min of silence")
                         self.end()
                         self.endedBySilence = true
                         return
@@ -481,6 +482,8 @@ final class VoiceSession: ObservableObject {
             var speechBegan: Date?, firstWordsLogged = false, lastText = "", textChanged = Date()
             // While paused on a possible barge-in: when a voice was last heard, and how many voiced frames.
             var pausedVoiceAt = Date(), pausedVoiced = 0
+            // Turns in a row with clear speech and no words: the recognizer has gone deaf.
+            var deafTurns = 0
             for await samples in input {
                 guard let self else { return }
                 pending += samples
@@ -646,6 +649,13 @@ final class VoiceSession: ObservableObject {
                         if let b = speechBegan {
                             let n = text.split(separator: " ").count
                             let secs = self.lastVoiced.timeIntervalSince(b)
+                            deafTurns = n == 0 && secs >= 0.8 ? deafTurns + 1 : n > 0 ? 0 : deafTurns
+                            if deafTurns >= 2 {
+                                let t = Date()
+                                await asr.rebuild()
+                                Diag.log("asr \(engine): \(deafTurns) turns of speech with no words; recognizer rebuilt in \(Int(Date().timeIntervalSince(t) * 1000)) ms")
+                                deafTurns = 0
+                            }
                             self.voiceSpeed = matchedSpeed(words: n, seconds: secs, previous: self.voiceSpeed)
                             Diag.log(String(format: "speaking rate %.1f words/s over %.1f s; voice speed %.2f", Double(n) / max(secs, 0.1), secs, self.voiceSpeed))
                         }

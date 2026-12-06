@@ -59,10 +59,14 @@ final class Settings: ObservableObject {
     @Published var recordScreen: Bool { didSet { defaults.set(recordScreen, forKey: "recordScreen") } }
 
     init() {
-        url = defaults.string(forKey: "url") ?? ""  // the Pi's address, set once in Settings
+        // The Pi's address: the one saved in Settings, else the one build.sh put in Info.plist from .env.live. The
+        // history rewrite that took the address out of git left builds without one (notConfigured, 2026-12-07).
+        url = defaults.string(forKey: "url") ?? Bundle.main.object(forInfoDictionaryKey: "EllieDefaultURL") as? String ?? ""
         saveConversations = defaults.object(forKey: "save") as? Bool ?? true
         hasSecret = Keychain.read() != nil
-        mode = defaults.string(forKey: "mode") ?? "ellie"
+        // A scripted eval call talks to Gemini directly: in ellie mode its words would land in the owner's real chat,
+        // memory and WhatsApp. Set in init, so the stored choice is not overwritten.
+        mode = Eval.on ? "direct" : defaults.string(forKey: "mode") ?? "ellie"
         asr = defaults.string(forKey: "asr") ?? "parakeet"
         asrLocale = defaults.string(forKey: "asrLocale") ?? "en-US"
         // LFM misrelayed most answers in real conversations (docs/ellie-live/phone-2026-12-05.md) and made the reply wait

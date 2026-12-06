@@ -7,6 +7,10 @@ import Foundation
 // While it runs, the two voices go to separate raw files; finish() mixes them and deletes the raw files.
 // Audio is kept only with "Keep audio for debugging" on (the default); otherwise only the transcript is saved.
 
+/// A scripted eval call, started from the Mac with `--talk --eval` (experiments/ellie-live/phone-eval). Its words are
+/// a script, not a person's, so they go to diag.log too, where the Mac reads them while the call runs.
+enum Eval { static let on = ProcessInfo.processInfo.arguments.contains("--eval") }
+
 struct SavedEvent: Codable { let at: Double; let who: String; let text: String; let replyMs: Double? }
 struct SavedConversation: Codable { let started: Date; var ended: Date?; var events: [SavedEvent]; var seconds: Double? }
 
@@ -64,6 +68,7 @@ final class Recorder {
     }
 
     func event(_ who: String, _ text: String, ms: Double? = nil) {
+        if Eval.on { Diag.log("eval \(who): \(text)") }
         lock.lock(); defer { lock.unlock() }
         meta.events.append(SavedEvent(at: now, who: who, text: text, replyMs: ms))
     }

@@ -15,7 +15,11 @@ protocol Transcriber: AnyObject, Sendable {
     func reset() async
     /// The final words for the audio fed so far, waiting at most `seconds` for an engine that lags. Call reset() next.
     func finish(seconds: Double) async -> String
+    /// Start over with a fresh recognizer, for one that has stopped hearing words.
+    func rebuild() async
 }
+
+extension Transcriber { func rebuild() async {} }
 
 enum AsrEngine: String, CaseIterable {
     case parakeet, apple
@@ -26,7 +30,7 @@ enum AsrEngine: String, CaseIterable {
 }
 
 final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
-    private let asr: StreamingEouAsrManager
+    private var asr: StreamingEouAsrManager
     private var level: Float = 0.3
     init(_ asr: StreamingEouAsrManager) { self.asr = asr }
     /// Errors were dropped silently before; in the 17:54 call Parakeet then heard nothing for the rest of the call.
@@ -59,6 +63,13 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
     func partial() async -> String { await asr.getPartialTranscript() }
     func reset() async { await asr.reset() }
     func finish(seconds: Double) async -> String { await partial() }
+    /// After a barge-in that was dropped ("mm hmm" while she spoke), Parakeet returned no words for the rest of the
+    /// call, though reset() ran and no error was thrown (phone eval, 2026-12-07). A new manager hears again.
+    func rebuild() async {
+        let fresh = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 1280)
+        do { try await fresh.loadModels(); asr = fresh; level = 0.3 }
+        catch { Diag.log("asr parakeet: rebuild failed: \(error)") }
+    }
 }
 
 /// Apple's on-device recognizer. One analyzer session per turn: reset ends it and starts another, so no words carry
