@@ -1,5 +1,7 @@
 # Ellie live: what runs, what it costs, and what to build
 
+New to this work? Start with [briefing.md](briefing.md): what Ellie Live is, where it lives, its state and the rules.
+
 The claim: on this hardware, the evidence supports a tandem voice frontend on the iPhone with ellie as the backend, not a native full-duplex model. Moshi and personaplex both run on the M1, but every frame misses its 80 ms deadline by about 2.2 times. The iPhone frontend runs its speech work on the phone. On synthetic speech, it decides that a turn has ended 435 ms after speech stops.
 
 The nearest other claim is that personaplex, which follows a persona, fixes moshi's problems. The test rules that out. Personaplex runs at the same speed as moshi and places injected results no better. Personaplex also hedges before a result more often: 18 of 80 trials against 7 of 80.
