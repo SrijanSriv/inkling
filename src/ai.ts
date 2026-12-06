@@ -68,7 +68,10 @@ export function responses(): Responses {
  * Pi), and a voice turn waits on the tail. Only the winner's events reach the listeners, and tool calls run only
  * after finalResponse, so the cancelled request never acts. A failure before the hedge starts is not retried.
  */
-export function hedgedStream(start: (signal: AbortSignal) => ResponseStream, hedgeMs: number, outer?: AbortSignal): ResponseStream {
+export function hedgedStream(start: (signal: AbortSignal) => ResponseStream, hedgeMs: number, outer?: AbortSignal,
+  // A different second request (another provider), started at once when the first fails with `retryOn`; `won` names
+  // which one is being heard (0 the first, 1 the second).
+  o: { second?: (signal: AbortSignal) => ResponseStream; retryOn?: (err: unknown) => boolean; won?: (i: number) => void } = {}): ResponseStream {
   type ItemListener = Parameters<ResponseStream["on"]>[1];
   type TextListener = Parameters<NonNullable<ResponseStream["onText"]>>[0];
   const items: ItemListener[] = [], texts: TextListener[] = [];
@@ -82,6 +85,7 @@ export function hedgedStream(start: (signal: AbortSignal) => ResponseStream, hed
         clearTimeout(timer);
         controls.forEach((c, j) => { if (j !== i) c.abort(); });
         if (i > 0) log.info({ hedgeMs }, "hedged model call won");
+        o.won?.(i);
       }
       return winner === i;
     };
@@ -90,7 +94,7 @@ export function hedgedStream(start: (signal: AbortSignal) => ResponseStream, hed
       controls[i] = control;
       if (outer?.aborted) control.abort();
       outer?.addEventListener("abort", () => control.abort(), { once: true });
-      const s = start(control.signal);
+      const s = (i === 1 && o.second ? o.second : start)(control.signal);
       s.on("response.output_item.added", e => { if (claim(i)) for (const l of items) l(e); });
       s.onText?.(e => { if (claim(i)) for (const l of texts) l(e); });
       s.finalResponse().then(r => { if (claim(i)) resolve(r); }, err => {
@@ -98,11 +102,13 @@ export function hedgedStream(start: (signal: AbortSignal) => ResponseStream, hed
         if (winner !== undefined) return;
         failed++;
         firstError ??= err;
-        if (controls.length === 1) { clearTimeout(timer); reject(err); }
+        if (controls.length === 1 && o.retryOn?.(err) && !outer?.aborted) { clearTimeout(timer); launch(1); }
+        else if (controls.length === 1) { clearTimeout(timer); reject(err); }
         else if (failed === 2) reject(firstError);
       });
     };
-    const timer = setTimeout(() => { if (winner === undefined && failed === 0) launch(1); }, hedgeMs);
+    // 0 or less: no second request on a timer, only after a failure `retryOn` accepts.
+    const timer = hedgeMs > 0 ? setTimeout(() => { if (winner === undefined && failed === 0) launch(1); }, Math.min(hedgeMs, 600_000)) : undefined;
     launch(0);
   });
   return {
