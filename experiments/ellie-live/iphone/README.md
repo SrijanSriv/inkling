@@ -18,6 +18,13 @@ download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voi
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), a slow draft racing the turn's own request (#26), and no model fillers in voice app replies (#27). Fixes waiting for the next install go in the list below.
 
+### Built, waiting for an install
+
+- One hum, level and then rising at its end (200 to 242 Hz, 1.25 s, `Voice/hum-4.f32`), picked by srijan by ear from
+  `results/hum-rise-choices.m4a` (local): "when somebody wants to answer something, the hmm rises a little in the end".
+  The falling hums 2 and 3 are gone. Same builder (`make_hums.py`), shape change per 10 ms 0.05 against 0.07.
+- A failure message (a rate limit) waits for the hum to finish instead of cutting it off.
+
 ### In the installed build (2aeb8c3)
 
 - "No", "stop", "wait", "hold on" and a few more end a barge-in at once while a voice is still going, even when

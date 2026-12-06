@@ -1,10 +1,10 @@
-"""Rebuild the hums in Voice/hum-2.f32 and Voice/hum-3.f32 (see `Ack` in VoiceSession.swift).
+"""Rebuild the hum in Voice/hum-4.f32 (see `Ack` in VoiceSession.swift).
 
-Sources, both Kokoro af_heart cut out of the middle of "And ... the thing is" (Openers.cut):
-  hum-2: phonemes "ˈmmm," at speed 0.5 (synthesizeFromPhonemesDetailed)
-  hum-3: text "Hmmm," at speed 0.6
-Then: make_hums.py <source.wav> <out.wav> 0.85 "0:205,0.25:210,1:170" [breath tail fade] and write the samples as little-endian
-float32 at 24 kHz. Needs numpy and soundfile.
+Source: Kokoro af_heart (Python) saying "Hmmm," at speed 0.6. hum-4 is
+  make_hums.py <source.wav> <out.wav> 1.2 "0:205,0.6:200,0.85:214,1:242" 0.02 1.0 0.12
+The earlier hum-2 and hum-3 fell at the end ("0:205,0.25:210,1:170", 0.85 s).
+Arguments: <source.wav> <out.wav> <seconds> <pitch points> [breath tail fade]. Write the result's samples as
+little-endian float32 at 24 kHz. Needs numpy and soundfile.
 """
 import sys, numpy as np, soundfile as sf
 src, out, dur, pts = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]

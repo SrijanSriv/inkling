@@ -1240,7 +1240,9 @@ enum Bridges {
 /// changed shape 4 to 5 times as much per 10 ms and were heard as "huh, mama, mama". Made by
 /// experiments/ellie-live/iphone/make_hums.py.
 enum Ack {
-    static let hums = ["hum-2", "hum-3"]
+    // Level, then rising at the end (200 -> 242 Hz, 1.2 s): "when somebody wants to answer something, the hmm
+    // rises a little in the end" (srijan, 2026-12-06, chosen by ear from results/hum-rise-choices.m4a).
+    static let hums = ["hum-4"]
     @MainActor private static var turn = 0
     @MainActor static func next() -> String { defer { turn += 1 }; return hums[turn % hums.count] }
 }
