@@ -1,0 +1,985 @@
+{
+ "sample_rate": 16000,
+ "turns": [
+  {
+   "file": "turn-000.wav",
+   "text": "What's the weather like this evening?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 29798,
+   "pauses": [],
+   "samples": 69798
+  },
+  {
+   "file": "turn-001.wav",
+   "text": "Remind me to call Mum at six.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 33620,
+   "pauses": [],
+   "samples": 73620
+  },
+  {
+   "file": "turn-002.wav",
+   "text": "Can you find a quiet cafe near Indiranagar?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 44366,
+   "pauses": [],
+   "samples": 84366
+  },
+  {
+   "file": "turn-003.wav",
+   "text": "How long does it take to boil an egg?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 33840,
+   "pauses": [],
+   "samples": 73840
+  },
+  {
+   "file": "turn-004.wav",
+   "text": "I want to book a table for, um, four people.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 60905,
+   "pauses": [
+    [
+     29506,
+     40706
+    ]
+   ],
+   "samples": 100905
+  },
+  {
+   "file": "turn-005.wav",
+   "text": "Add oat milk and bananas to the shopping list.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 42603,
+   "pauses": [],
+   "samples": 82603
+  },
+  {
+   "file": "turn-006.wav",
+   "text": "What did Priya say about the trip?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 32198,
+   "pauses": [],
+   "samples": 72198
+  },
+  {
+   "file": "turn-007.wav",
+   "text": "Play something calm.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 21921,
+   "pauses": [],
+   "samples": 61921
+  },
+  {
+   "file": "turn-008.wav",
+   "text": "So I was thinking, maybe we could leave a bit earlier tomorrow.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 67929,
+   "pauses": [
+    [
+     22422,
+     33622
+    ]
+   ],
+   "samples": 107929
+  },
+  {
+   "file": "turn-009.wav",
+   "text": "Is the twenty seventh a Tuesday?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 32318,
+   "pauses": [],
+   "samples": 72318
+  },
+  {
+   "file": "turn-010.wav",
+   "text": "Tell me a quick joke.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 22789,
+   "pauses": [],
+   "samples": 62789
+  },
+  {
+   "file": "turn-011.wav",
+   "text": "Can you check my email from the bank?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 34631,
+   "pauses": [],
+   "samples": 74631
+  },
+  {
+   "file": "turn-012.wav",
+   "text": "Set a timer for twelve minutes.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 31182,
+   "pauses": [],
+   "samples": 71182
+  },
+  {
+   "file": "turn-013.wav",
+   "text": "Who won the match last night?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 27597,
+   "pauses": [],
+   "samples": 67597
+  },
+  {
+   "file": "turn-014.wav",
+   "text": "Translate good morning into Hindi.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 33448,
+   "pauses": [],
+   "samples": 73448
+  },
+  {
+   "file": "turn-015.wav",
+   "text": "Actually, wait, make that Thursday instead.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 58661,
+   "pauses": [
+    [
+     24404,
+     35604
+    ]
+   ],
+   "samples": 98661
+  },
+  {
+   "file": "turn-016.wav",
+   "text": "How far is the airport from here?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 32379,
+   "pauses": [],
+   "samples": 72379
+  },
+  {
+   "file": "turn-017.wav",
+   "text": "Read me my next meeting.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 26080,
+   "pauses": [],
+   "samples": 66080
+  },
+  {
+   "file": "turn-018.wav",
+   "text": "Send Rahul the address.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 26810,
+   "pauses": [],
+   "samples": 66810
+  },
+  {
+   "file": "turn-019.wav",
+   "text": "What's two hundred and forty divided by six?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 44792,
+   "pauses": [],
+   "samples": 84792
+  },
+  {
+   "file": "turn-020.wav",
+   "text": "Hmm, I'm not sure, what do you think?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 49334,
+   "pauses": [
+    [
+     7247,
+     18447
+    ]
+   ],
+   "samples": 89334
+  },
+  {
+   "file": "turn-021.wav",
+   "text": "Find me a recipe with paneer and spinach.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 40806,
+   "pauses": [],
+   "samples": 80806
+  },
+  {
+   "file": "turn-022.wav",
+   "text": "When does the pharmacy close?",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 30239,
+   "pauses": [],
+   "samples": 70239
+  },
+  {
+   "file": "turn-023.wav",
+   "text": "Book a cab to Koramangala at nine.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 36427,
+   "pauses": [],
+   "samples": 76427
+  },
+  {
+   "file": "turn-024.wav",
+   "text": "Okay, that's all for now, thanks.",
+   "voice": "Samantha",
+   "speech_start": 4800,
+   "speech_end": 44556,
+   "pauses": [],
+   "samples": 84556
+  },
+  {
+   "file": "turn-025.wav",
+   "text": "What's the weather like this evening?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 28813,
+   "pauses": [],
+   "samples": 68813
+  },
+  {
+   "file": "turn-026.wav",
+   "text": "Remind me to call Mum at six.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 32281,
+   "pauses": [],
+   "samples": 72281
+  },
+  {
+   "file": "turn-027.wav",
+   "text": "Can you find a quiet cafe near Indiranagar?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 41397,
+   "pauses": [],
+   "samples": 81397
+  },
+  {
+   "file": "turn-028.wav",
+   "text": "How long does it take to boil an egg?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 30831,
+   "pauses": [],
+   "samples": 70831
+  },
+  {
+   "file": "turn-029.wav",
+   "text": "I want to book a table for, um, four people.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 58569,
+   "pauses": [
+    [
+     26298,
+     37498
+    ]
+   ],
+   "samples": 98569
+  },
+  {
+   "file": "turn-030.wav",
+   "text": "Add oat milk and bananas to the shopping list.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 39870,
+   "pauses": [],
+   "samples": 79870
+  },
+  {
+   "file": "turn-031.wav",
+   "text": "What did Priya say about the trip?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 27845,
+   "pauses": [],
+   "samples": 67845
+  },
+  {
+   "file": "turn-032.wav",
+   "text": "Play something calm.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 21093,
+   "pauses": [],
+   "samples": 61093
+  },
+  {
+   "file": "turn-033.wav",
+   "text": "So I was thinking, maybe we could leave a bit earlier tomorrow.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 61881,
+   "pauses": [
+    [
+     21003,
+     32203
+    ]
+   ],
+   "samples": 101881
+  },
+  {
+   "file": "turn-034.wav",
+   "text": "Is the twenty seventh a Tuesday?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 29395,
+   "pauses": [],
+   "samples": 69395
+  },
+  {
+   "file": "turn-035.wav",
+   "text": "Tell me a quick joke.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 21310,
+   "pauses": [],
+   "samples": 61310
+  },
+  {
+   "file": "turn-036.wav",
+   "text": "Can you check my email from the bank?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 35155,
+   "pauses": [],
+   "samples": 75155
+  },
+  {
+   "file": "turn-037.wav",
+   "text": "Set a timer for twelve minutes.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 28009,
+   "pauses": [],
+   "samples": 68009
+  },
+  {
+   "file": "turn-038.wav",
+   "text": "Who won the match last night?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 28522,
+   "pauses": [],
+   "samples": 68522
+  },
+  {
+   "file": "turn-039.wav",
+   "text": "Translate good morning into Hindi.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 30011,
+   "pauses": [],
+   "samples": 70011
+  },
+  {
+   "file": "turn-040.wav",
+   "text": "Actually, wait, make that Thursday instead.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 49391,
+   "pauses": [
+    [
+     17352,
+     28552
+    ]
+   ],
+   "samples": 89391
+  },
+  {
+   "file": "turn-041.wav",
+   "text": "How far is the airport from here?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 32852,
+   "pauses": [],
+   "samples": 72852
+  },
+  {
+   "file": "turn-042.wav",
+   "text": "Read me my next meeting.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 25288,
+   "pauses": [],
+   "samples": 65288
+  },
+  {
+   "file": "turn-043.wav",
+   "text": "Send Rahul the address.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 24741,
+   "pauses": [],
+   "samples": 64741
+  },
+  {
+   "file": "turn-044.wav",
+   "text": "What's two hundred and forty divided by six?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 41936,
+   "pauses": [],
+   "samples": 81936
+  },
+  {
+   "file": "turn-045.wav",
+   "text": "Hmm, I'm not sure, what do you think?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 47249,
+   "pauses": [
+    [
+     8980,
+     20180
+    ]
+   ],
+   "samples": 87249
+  },
+  {
+   "file": "turn-046.wav",
+   "text": "Find me a recipe with paneer and spinach.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 39643,
+   "pauses": [],
+   "samples": 79643
+  },
+  {
+   "file": "turn-047.wav",
+   "text": "When does the pharmacy close?",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 30453,
+   "pauses": [],
+   "samples": 70453
+  },
+  {
+   "file": "turn-048.wav",
+   "text": "Book a cab to Koramangala at nine.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 35055,
+   "pauses": [],
+   "samples": 75055
+  },
+  {
+   "file": "turn-049.wav",
+   "text": "Okay, that's all for now, thanks.",
+   "voice": "Aman",
+   "speech_start": 4800,
+   "speech_end": 35914,
+   "pauses": [],
+   "samples": 75914
+  },
+  {
+   "file": "turn-050.wav",
+   "text": "What's the weather like this evening?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 28787,
+   "pauses": [],
+   "samples": 68787
+  },
+  {
+   "file": "turn-051.wav",
+   "text": "Remind me to call Mum at six.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 31811,
+   "pauses": [],
+   "samples": 71811
+  },
+  {
+   "file": "turn-052.wav",
+   "text": "Can you find a quiet cafe near Indiranagar?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 39651,
+   "pauses": [],
+   "samples": 79651
+  },
+  {
+   "file": "turn-053.wav",
+   "text": "How long does it take to boil an egg?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 33828,
+   "pauses": [],
+   "samples": 73828
+  },
+  {
+   "file": "turn-054.wav",
+   "text": "I want to book a table for, um, four people.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 61314,
+   "pauses": [
+    [
+     27691,
+     38891
+    ]
+   ],
+   "samples": 101314
+  },
+  {
+   "file": "turn-055.wav",
+   "text": "Add oat milk and bananas to the shopping list.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 40629,
+   "pauses": [],
+   "samples": 80629
+  },
+  {
+   "file": "turn-056.wav",
+   "text": "What did Priya say about the trip?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 28523,
+   "pauses": [],
+   "samples": 68523
+  },
+  {
+   "file": "turn-057.wav",
+   "text": "Play something calm.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 21837,
+   "pauses": [],
+   "samples": 61837
+  },
+  {
+   "file": "turn-058.wav",
+   "text": "So I was thinking, maybe we could leave a bit earlier tomorrow.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 64383,
+   "pauses": [
+    [
+     21196,
+     32396
+    ]
+   ],
+   "samples": 104383
+  },
+  {
+   "file": "turn-059.wav",
+   "text": "Is the twenty seventh a Tuesday?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 30352,
+   "pauses": [],
+   "samples": 70352
+  },
+  {
+   "file": "turn-060.wav",
+   "text": "Tell me a quick joke.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 22560,
+   "pauses": [],
+   "samples": 62560
+  },
+  {
+   "file": "turn-061.wav",
+   "text": "Can you check my email from the bank?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 34014,
+   "pauses": [],
+   "samples": 74014
+  },
+  {
+   "file": "turn-062.wav",
+   "text": "Set a timer for twelve minutes.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 29912,
+   "pauses": [],
+   "samples": 69912
+  },
+  {
+   "file": "turn-063.wav",
+   "text": "Who won the match last night?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 32914,
+   "pauses": [],
+   "samples": 72914
+  },
+  {
+   "file": "turn-064.wav",
+   "text": "Translate good morning into Hindi.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 33228,
+   "pauses": [],
+   "samples": 73228
+  },
+  {
+   "file": "turn-065.wav",
+   "text": "Actually, wait, make that Thursday instead.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 52666,
+   "pauses": [
+    [
+     18919,
+     30119
+    ]
+   ],
+   "samples": 92666
+  },
+  {
+   "file": "turn-066.wav",
+   "text": "How far is the airport from here?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 33097,
+   "pauses": [],
+   "samples": 73097
+  },
+  {
+   "file": "turn-067.wav",
+   "text": "Read me my next meeting.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 27265,
+   "pauses": [],
+   "samples": 67265
+  },
+  {
+   "file": "turn-068.wav",
+   "text": "Send Rahul the address.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 23331,
+   "pauses": [],
+   "samples": 63331
+  },
+  {
+   "file": "turn-069.wav",
+   "text": "What's two hundred and forty divided by six?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 43922,
+   "pauses": [],
+   "samples": 83922
+  },
+  {
+   "file": "turn-070.wav",
+   "text": "Hmm, I'm not sure, what do you think?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 48145,
+   "pauses": [
+    [
+     9098,
+     20298
+    ]
+   ],
+   "samples": 88145
+  },
+  {
+   "file": "turn-071.wav",
+   "text": "Find me a recipe with paneer and spinach.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 39254,
+   "pauses": [],
+   "samples": 79254
+  },
+  {
+   "file": "turn-072.wav",
+   "text": "When does the pharmacy close?",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 28818,
+   "pauses": [],
+   "samples": 68818
+  },
+  {
+   "file": "turn-073.wav",
+   "text": "Book a cab to Koramangala at nine.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 35139,
+   "pauses": [],
+   "samples": 75139
+  },
+  {
+   "file": "turn-074.wav",
+   "text": "Okay, that's all for now, thanks.",
+   "voice": "Tara",
+   "speech_start": 4800,
+   "speech_end": 37597,
+   "pauses": [],
+   "samples": 77597
+  },
+  {
+   "file": "turn-075.wav",
+   "text": "What's the weather like this evening?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 35203,
+   "pauses": [],
+   "samples": 75203
+  },
+  {
+   "file": "turn-076.wav",
+   "text": "Remind me to call Mum at six.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 39151,
+   "pauses": [],
+   "samples": 79151
+  },
+  {
+   "file": "turn-077.wav",
+   "text": "Can you find a quiet cafe near Indiranagar?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 48784,
+   "pauses": [],
+   "samples": 88784
+  },
+  {
+   "file": "turn-078.wav",
+   "text": "How long does it take to boil an egg?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 40293,
+   "pauses": [],
+   "samples": 80293
+  },
+  {
+   "file": "turn-079.wav",
+   "text": "I want to book a table for, um, four people.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 65251,
+   "pauses": [
+    [
+     31999,
+     43199
+    ]
+   ],
+   "samples": 105251
+  },
+  {
+   "file": "turn-080.wav",
+   "text": "Add oat milk and bananas to the shopping list.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 47490,
+   "pauses": [],
+   "samples": 87490
+  },
+  {
+   "file": "turn-081.wav",
+   "text": "What did Priya say about the trip?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 36348,
+   "pauses": [],
+   "samples": 76348
+  },
+  {
+   "file": "turn-082.wav",
+   "text": "Play something calm.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 21448,
+   "pauses": [],
+   "samples": 61448
+  },
+  {
+   "file": "turn-083.wav",
+   "text": "So I was thinking, maybe we could leave a bit earlier tomorrow.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 75578,
+   "pauses": [
+    [
+     25474,
+     36674
+    ]
+   ],
+   "samples": 115578
+  },
+  {
+   "file": "turn-084.wav",
+   "text": "Is the twenty seventh a Tuesday?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 33907,
+   "pauses": [],
+   "samples": 73907
+  },
+  {
+   "file": "turn-085.wav",
+   "text": "Tell me a quick joke.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 22600,
+   "pauses": [],
+   "samples": 62600
+  },
+  {
+   "file": "turn-086.wav",
+   "text": "Can you check my email from the bank?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 39878,
+   "pauses": [],
+   "samples": 79878
+  },
+  {
+   "file": "turn-087.wav",
+   "text": "Set a timer for twelve minutes.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 36446,
+   "pauses": [],
+   "samples": 76446
+  },
+  {
+   "file": "turn-088.wav",
+   "text": "Who won the match last night?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 30894,
+   "pauses": [],
+   "samples": 70894
+  },
+  {
+   "file": "turn-089.wav",
+   "text": "Translate good morning into Hindi.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 38036,
+   "pauses": [],
+   "samples": 78036
+  },
+  {
+   "file": "turn-090.wav",
+   "text": "Actually, wait, make that Thursday instead.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 61275,
+   "pauses": [
+    [
+     24356,
+     35556
+    ]
+   ],
+   "samples": 101275
+  },
+  {
+   "file": "turn-091.wav",
+   "text": "How far is the airport from here?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 39692,
+   "pauses": [],
+   "samples": 79692
+  },
+  {
+   "file": "turn-092.wav",
+   "text": "Read me my next meeting.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 29812,
+   "pauses": [],
+   "samples": 69812
+  },
+  {
+   "file": "turn-093.wav",
+   "text": "Send Rahul the address.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 28944,
+   "pauses": [],
+   "samples": 68944
+  },
+  {
+   "file": "turn-094.wav",
+   "text": "What's two hundred and forty divided by six?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 48955,
+   "pauses": [],
+   "samples": 88955
+  },
+  {
+   "file": "turn-095.wav",
+   "text": "Hmm, I'm not sure, what do you think?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 56439,
+   "pauses": [
+    [
+     11454,
+     22654
+    ]
+   ],
+   "samples": 96439
+  },
+  {
+   "file": "turn-096.wav",
+   "text": "Find me a recipe with paneer and spinach.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 44122,
+   "pauses": [],
+   "samples": 84122
+  },
+  {
+   "file": "turn-097.wav",
+   "text": "When does the pharmacy close?",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 31375,
+   "pauses": [],
+   "samples": 71375
+  },
+  {
+   "file": "turn-098.wav",
+   "text": "Book a cab to Koramangala at nine.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 38769,
+   "pauses": [],
+   "samples": 78769
+  },
+  {
+   "file": "turn-099.wav",
+   "text": "Okay, that's all for now, thanks.",
+   "voice": "Rishi",
+   "speech_start": 4800,
+   "speech_end": 49664,
+   "pauses": [],
+   "samples": 89664
+  }
+ ]
+}

@@ -143,11 +143,20 @@ async function streamed(params: ResponseParams, added: (name: string)=>void,
   text: (event: {delta:string;itemId:string})=>void, options?: {signal?:AbortSignal}): Promise<OpenAI.Responses.Response> {
   // Gemini sometimes omits tool-call indexes. Consume raw chunks instead of the SDK accumulator,
   // using call IDs to join fragments and retaining the provider's signature metadata unchanged.
-  const create = () => counted(() => gemini().chat.completions.create({...bodyOf(params),stream:true,stream_options:{include_usage:true}},options));
+  // A request that has not started answering in 20 s is dropped and tried once more: a stuck one used to hold the
+  // owner's queue for the client's whole 90 s timeout, and every voice turn behind it went unanswered.
+  const create = () => {
+    const slow = new AbortController(), timer = setTimeout(() => slow.abort(new Error("no response in 20 s")), 20_000);
+    const signal = options?.signal ? AbortSignal.any([options.signal, slow.signal]) : slow.signal;
+    return counted(() => gemini().chat.completions.create({...bodyOf(params),stream:true,stream_options:{include_usage:true}},{...options,signal}))
+      .catch(error => { throw slow.signal.aborted && !options?.signal?.aborted ? Object.assign(new Error("Gemini sent nothing in 20 s"), { status: 503 }) : error; })
+      .finally(() => clearTimeout(timer));
+  };
   const stream = await (async () => {
     try { return await create(); }
     catch (error) {
-      if (!(error instanceof OpenAI.APIError) || error.status !== 503 || options?.signal?.aborted) throw error;
+      const status = error && typeof error === "object" && "status" in error ? error.status : undefined;
+      if (status !== 503 || options?.signal?.aborted) throw error;
       await delay(300, undefined, { signal: options?.signal });
       return create();
     }

@@ -1,0 +1,158 @@
+import AVFoundation
+import FluidAudio
+import Foundation
+import Speech
+
+// Speech recognition behind one small interface, so the turn logic reads the same partial transcript whichever
+// engine runs: Parakeet (open, FluidAudio) or Apple's SpeechTranscriber (iOS 26, on this phone only).
+
+protocol Transcriber: AnyObject, Sendable {
+    /// Feed 16 kHz mono samples (any length; the app sends 160 ms).
+    func process(_ samples: [Float]) async
+    /// Everything heard since the last reset: settled words plus the guess for the words still being spoken.
+    func partial() async -> String
+    /// Start a fresh turn.
+    func reset() async
+    /// The final words for the audio fed so far, waiting at most `seconds` for an engine that lags. Call reset() next.
+    func finish(seconds: Double) async -> String
+}
+
+enum AsrEngine: String, CaseIterable {
+    case parakeet, apple
+    var title: String { self == .apple ? "Apple" : "Parakeet" }
+    static var chosen: AsrEngine { AsrEngine(rawValue: UserDefaults.standard.string(forKey: "asr") ?? "") ?? .parakeet }
+    static var chosenLocale: String { UserDefaults.standard.string(forKey: "asrLocale") ?? "en-US" }
+    static var appleSupported: Bool { if #available(iOS 26, *) { return SpeechTranscriber.isAvailable }; return false }
+}
+
+final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
+    private let asr: StreamingEouAsrManager
+    private var level: Float = 0.3
+    init(_ asr: StreamingEouAsrManager) { self.asr = asr }
+    /// Errors were dropped silently before; in the 17:54 call Parakeet then heard nothing for the rest of the call.
+    /// Now a failure is logged and the recognizer starts fresh.
+    private var failures = 0
+    func process(_ samples: [Float]) async {
+        do { _ = try await asr.process(audioBuffer: pcm16k(gained(samples))); failures = 0 }
+        catch {
+            failures += 1
+            if failures == 1 || failures % 20 == 0 { Diag.log("asr parakeet: process failed (\(failures)): \(error)") }
+            await asr.reset()
+        }
+    }
+
+    /// Parakeet hears nothing in speech about 11 dB quieter than usual: two whole questions came back empty on a
+    /// Bluetooth headset, and the same audio raised 6 to 10 dB transcribed word for word. So the level is evened out
+    /// first: a slow gain (1x to 6x) that brings voice peaks up to about 0.35. Near-silence doesn't move it.
+    private func gained(_ x: [Float]) -> [Float] {
+        var out: [Float] = []
+        out.reserveCapacity(x.count)
+        for j in stride(from: 0, to: x.count, by: 512) {
+            let f = x[j..<min(j + 512, x.count)]
+            let peak = f.reduce(0) { max($0, abs($1)) }
+            if peak > 0.02 { level = 0.8 * level + 0.2 * peak }
+            let g = min(6, max(1, 0.35 / level))
+            out += f.map { max(-1, min(1, $0 * g)) }
+        }
+        return out
+    }
+    func partial() async -> String { await asr.getPartialTranscript() }
+    func reset() async { await asr.reset() }
+    func finish(seconds: Double) async -> String { await partial() }
+}
+
+/// Apple's on-device recognizer. One analyzer session per turn: reset ends it and starts another, so no words carry
+/// over. Volatile results (the running guess) are what the turn policy reads while the person speaks; final results
+/// settle them.
+@available(iOS 26, *)
+final class AppleTranscriber: Transcriber, @unchecked Sendable {
+    private let locale: Locale
+    private let lock = NSLock()
+    private var settled = "", volatile = "", finals = 0
+    private var analyzer: SpeechAnalyzer?
+    private var input: AsyncStream<AnalyzerInput>.Continuation?
+    private var results: Task<Void, Never>?
+    private var format: AVAudioFormat?
+    private var converter: AVAudioConverter?
+    private let source = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+
+    init(locale: Locale = Locale(identifier: "en-US")) { self.locale = locale }
+
+    private func makeModule() -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+    }
+
+    /// The model is downloaded by the system once; after that it is on the phone. Audio never leaves it either way.
+    func prepare() async throws {
+        guard SpeechTranscriber.isAvailable else { throw EllieError.setup("Apple speech recognition isn't available on this phone") }
+        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw EllieError.setup("Apple speech recognition has no \(locale.identifier) model") }
+        let module = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+        if let req = try await AssetInventory.assetInstallationRequest(supporting: [module]) { try await req.downloadAndInstall() }
+        try await start()
+    }
+
+    private func start() async throws {
+        let module = makeModule()
+        let a = SpeechAnalyzer(modules: [module])
+        guard let want = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else { throw EllieError.setup("no audio format for Apple speech recognition") }
+        let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream()
+        let task = Task { [weak self] in
+            do {
+                for try await r in module.results {
+                    guard let self else { return }
+                    let t = String(r.text.characters)
+                    self.lock.withLock {
+                        if r.isFinal { self.settled = (self.settled + t); self.volatile = ""; self.finals += 1 } else { self.volatile = t }
+                    }
+                }
+            } catch {}
+        }
+        try await a.start(inputSequence: stream)
+        lock.withLock {
+            analyzer = a; input = cont; results = task; settled = ""; volatile = ""
+            if format != want { format = want; converter = AVAudioConverter(from: source, to: want) }
+        }
+    }
+
+    func process(_ samples: [Float]) async {
+        let (cont, conv, fmt) = lock.withLock { (input, converter, format) }
+        guard let cont, let conv, let fmt, !samples.isEmpty else { return }
+        let buf = pcm16k(samples)
+        guard let out = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(Double(samples.count) * fmt.sampleRate / 16000) + 64) else { return }
+        var fed = false
+        var err: NSError?
+        conv.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true; status.pointee = .haveData; return buf
+        }
+        if err == nil, out.frameLength > 0 { cont.yield(AnalyzerInput(buffer: out)) }
+    }
+
+    func partial() async -> String {
+        lock.withLock { (settled + volatile).trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Apple's words arrive seconds late on the phone (first words 2.7 to 3.3 s after speech began, 2026-12-05), so a
+    /// short turn used to end with no words and was dropped. Finalizing asks for the words of all audio fed so far.
+    func finish(seconds: Double) async -> String {
+        // Returns as soon as a final result has settled every guess. Waiting for the analyzer itself to finish took
+        // the whole limit every time (2 s on each of 10 turns, 2026-12-05), though the final words had arrived.
+        let (a, cont, before) = lock.withLock { (analyzer, input, finals) }
+        cont?.finish()
+        Task { try? await a?.finalizeAndFinishThroughEndOfInput() }
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if lock.withLock({ finals > before && volatile.isEmpty }) { break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return await partial()
+    }
+
+    func reset() async {
+        let (a, cont, task) = lock.withLock { (analyzer, input, results) }
+        cont?.finish()
+        task?.cancel()
+        await a?.cancelAndFinishNow()
+        try? await start()
+    }
+}

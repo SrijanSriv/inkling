@@ -4,12 +4,12 @@
 // also lands in the owner's WhatsApp chat as usual, which is where any draft preview and its typed yes live.
 // Off unless INKLING_LIVE_SECRET is set. Listens only on loopback or a Tailscale address, never the public server.
 import http from "node:http";
-import type OpenAI from "openai";
+import OpenAI from "openai";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
 import { geminiLoad } from "./gemini.js";
-import { responses, backgroundTuned, hedgedStream } from "./ai.js";
+import { responses, backgroundTuned, hedgedStream, type ResponseParams, type ResponseStream } from "./ai.js";
 import { log } from "./log.js";
 import { appendFile } from "node:fs/promises";
 import path from "node:path";
@@ -33,7 +33,9 @@ type Line = { who: "person" | "ellie"; text: string };
 /** "direct" mode: one plain model call with the conversation so far, outside Ellie's queue. No tools, no memory,
  * nothing saved and nothing sent to WhatsApp, so it cannot act for anyone: it can only talk. `onText` gets the reply
  * as it is written, so a voice frontend can speak the first sentence before the rest exists. */
-export async function directReply(text: string, history: Line[], signal: AbortSignal, onText?: (delta: string) => void): Promise<string> {
+export async function directReply(text: string, history: Line[], signal: AbortSignal, onText?: (delta: string) => void,
+  // Set to which provider answered: "main", "fallback", or "fallback (main cooling down)".
+  info: { provider?: string } = {}): Promise<string> {
   const params = {
     model: config.liveModel ?? config.model, store: false, max_output_tokens: 2000,
     // Spoken replies want the first word fast: Gemini thinks least at "minimal".
@@ -50,12 +52,49 @@ export async function directReply(text: string, history: Line[], signal: AbortSi
     const res = await responses().create(params, { signal, timeout: 60_000 });
     return res.output_text.trim() || "Sorry, I lost my words there.";
   }
-  const stream = config.liveHedgeMs > 0
-    ? hedgedStream(s => responses().stream(params, { signal: s }), config.liveHedgeMs, signal)
-    : responses().stream(params, { signal });
+  const main = (s: AbortSignal) => responses().stream(params, { signal: s });
+  info.provider = "main";
+  const stream = !fallbackOn()
+    ? config.liveHedgeMs > 0 ? hedgedStream(main, config.liveHedgeMs, signal) : main(signal)
+    : Date.now() < mainCoolUntil
+      ? (info.provider = "fallback (main cooling down)", fallbackStream(params, signal))
+      : hedgedStream(main, config.liveFallbackAfterMs, signal, {
+        second: s => fallbackStream(params, s),
+        retryOn: err => { coolOn(err); return retryable(err); },
+        won: i => { info.provider = i ? "fallback" : "main"; },
+      });
   stream.onText?.(e => onText(e.delta));
   const res = await stream.finalResponse();
   return res.output_text.trim() || "Sorry, I lost my words there.";
+}
+
+// The voice app's second provider (INKLING_LIVE_FALLBACK_*), for direct turns only: they have no tools, so a
+// different model can answer them safely. It gets a plain request: no provider extras, nothing stored.
+let fallbackClient: OpenAI | undefined;
+let mainCoolUntil = 0;
+const fallbackOn = () => Boolean(config.liveFallbackUrl && config.liveFallbackModel);
+function fallbackStream(params: ResponseParams, signal: AbortSignal): ResponseStream {
+  fallbackClient ??= new OpenAI({ baseURL: config.liveFallbackUrl, apiKey: process.env.INKLING_LIVE_FALLBACK_API_KEY || "none", maxRetries: 0, timeout: 30_000 });
+  const s = fallbackClient.responses.stream({
+    model: config.liveFallbackModel!, instructions: params.instructions, input: params.input, max_output_tokens: params.max_output_tokens,
+    ...(config.liveFallbackEffort && { reasoning: { effort: config.liveFallbackEffort } }),
+  }, { signal });
+  return {
+    on: (event, listener) => s.on(event, listener),
+    onText: listener => s.on("response.output_text.delta", e => listener({ delta: e.delta, itemId: e.item_id })),
+    finalResponse: () => s.finalResponse(),
+  };
+}
+const status = (err: unknown) => err && typeof err === "object" && "status" in err && typeof err.status === "number" ? err.status : undefined;
+/** Rate limits, server errors and lost connections go to the fallback; a refused request (400) would fail there too. */
+const retryable = (err: unknown) => { const s = status(err); return s === undefined || s === 429 || s >= 500; };
+/** After a rate limit, skip the main provider for as long as it asks ("retry in 45.06s"), or a minute. */
+function coolOn(err: unknown): void {
+  if (status(err) !== 429) return;
+  const said = /retry in ([\d.]+)\s*s/i.exec(err instanceof Error ? err.message : "")?.[1];
+  const ms = Math.min(said ? Number(said) * 1000 : 60_000, 600_000);
+  mainCoolUntil = Date.now() + ms;
+  log.warn({ coolMs: Math.round(ms) }, "live main provider rate limited; using the fallback");
 }
 
 const parseHistory = (h: unknown): Line[] | undefined => {
@@ -72,15 +111,15 @@ const waiting = new Map<string, Waiter>();
 // requestId so the phone's diag.log and this log join. Names and times only, never the words.
 // firstToken: the model's first words; firstText: the first words sent to the phone (a clause or sentence);
 // error: why a failed turn failed (the provider's message, never the person's words).
-type Timing = { requestId: string; mode: string; at: number; started?: number; firstToken?: number; firstText?: number; steps?: string[]; error?: string };
+type Timing = { requestId: string; mode: string; at: number; started?: number; firstToken?: number; firstText?: number; steps?: string[]; error?: string; provider?: string };
 const timings = new Map<string, Timing>();
 const since = (t: Timing) => Date.now() - t.at;
-function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout") {
+function logTiming(t: Timing, outcome: "replied" | "failed" | "abandoned" | "timeout" | "held" | "failed, said so") {
   // Also kept in the data folder: the journal can be memory-only and a reboot lost a whole conversation's timings.
-  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTokenMs: t.firstToken, firstTextMs: t.firstText, totalMs: since(t), steps: t.steps, error: t.error };
+  const row = { requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started, firstTokenMs: t.firstToken, firstTextMs: t.firstText, totalMs: since(t), steps: t.steps, error: t.error, provider: t.provider };
   void appendFile(path.join(config.dataDir, "live-timing.jsonl"), JSON.stringify(row) + "\n", { mode: 0o600 }).catch(() => {});
   log.info({ requestId: t.requestId, mode: t.mode, outcome, arrivedAt: new Date(t.at).toISOString(), queuedMs: t.started,
-    firstTextMs: t.firstText, totalMs: since(t) }, "live turn timing");
+    firstTokenMs: t.firstToken, firstTextMs: t.firstText, totalMs: since(t), provider: t.provider }, "live turn timing");
 }
 // A spoken status while a tool runs, so the voice app is not silent: it names what has started, never a result.
 const statuses = new Map<string, { said: Set<string>; send: (line: unknown) => void; opener: string; streamed: boolean }>();
@@ -138,6 +177,12 @@ function spoken(text: string, opener: string, heard: string | undefined): string
     : body;
 }
 
+/** This turn's times so far, sent to the phone with the reply: the phone takes them from its own times for the same
+ * request to see how long the network and the Pi took, with no shared clock. Durations only, never words. */
+function timingOf(t: Timing) {
+  return { queuedMs: t.started, firstTokenMs: t.firstToken, firstTextMs: t.firstText, totalMs: since(t), provider: t.provider };
+}
+
 /** Called by the agent with the first text the model streams in a live turn's conversation-only step. */
 export function liveFirstToken(id: string | undefined): void {
   const t = id ? timings.get(id) : undefined;
@@ -168,12 +213,17 @@ const active = new Set<string>();
 const messageId = () => `INKLIVE${randomUUID().replaceAll("-", "").toUpperCase()}`;
 
 /** Called by the queue when a live turn has its answer (or failed). Ignores ids nobody waits for. */
-export function settleLive(id: string | null | undefined, reply: string, failed = false): void {
+/** What the phone says when a turn is still running after INKLING_LIVE_HOLD_MS. The turn carries on, and its
+ * answer reaches the owner's WhatsApp as usual, so this is true. */
+const HOLD_LINE = "This is taking a while. I'll send the answer to your WhatsApp.";
+const HELD = "held: still running";
+
+export function settleLive(id: string | null | undefined, reply: string, failed = false, error?: string): void {
   const t = id ? timings.get(id) : undefined;
   if (t) {
     timings.delete(id!);
-    if (failed) t.error = reply.slice(0, 200);
-    logTiming(t, failed ? (reply.startsWith("No reply within") ? "timeout" : "failed") : "replied");
+    if (failed || error) t.error = (error ?? reply).slice(0, 200);
+    logTiming(t, failed ? (reply.startsWith("No reply within") ? "timeout" : "failed") : error ? (error === HELD ? "held" : "failed, said so") : "replied");
   }
   const w = id ? waiting.get(id) : undefined;
   if (!w) return;
@@ -300,24 +350,32 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       let outcome: "replied" | "failed" | "abandoned" = "abandoned";
       const stop = new AbortController();
       res.on("close", () => { stop.abort(); logTiming(t, outcome); });
-      const firstText = () => { if (t.firstText === undefined) t.firstText = since(t); };
+      // Direct turns send each delta as it comes, so the model's first words and the phone's first words are one moment.
+      const firstText = () => { if (t.firstText === undefined) t.firstText = t.firstToken = since(t); };
+      const info: { provider?: string } = {};
       if (body.stream === true) {
         // Newline-delimited JSON: {"delta"} as the reply is written, then {"reply"} or {"error"} last.
         res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
         const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
         try {
-          line({ reply: afterOpener(await directReply(text.trim(), history, stop.signal, delta => { firstText(); line({ delta }); }), opener) });
+          const reply = afterOpener(await directReply(text.trim(), history, stop.signal, delta => { firstText(); line({ delta }); }, info), opener);
+          t.provider = info.provider;
+          line({ reply, timing: timingOf(t) });
           outcome = "replied";
         } catch (err) {
           if (stop.signal.aborted) return;
           outcome = "failed";
+          t.provider = info.provider;
+          t.error = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
           log.warn({ err }, "direct live turn failed");
+          line({ timing: timingOf(t) });
           line({ error: `Gemini failed: ${err instanceof Error ? err.message : String(err)}` });
         }
         return res.end();
       }
       try {
-        const reply = afterOpener(await directReply(text.trim(), history, stop.signal), opener);
+        const reply = afterOpener(await directReply(text.trim(), history, stop.signal, undefined, info), opener);
+        t.provider = info.provider;
         outcome = "replied";
         return send(res, 200, { reply });
       } catch (err) {
@@ -331,7 +389,8 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     if (!deps.available()) return send(res, 503, { error: "Ellie's WhatsApp is not connected right now" });
     if (active.has(requestId)) return send(res, 409, { error: "this requestId is already waiting for a reply" });
     const id = messageId();
-    timings.set(id, { requestId, mode: "ellie", at: arrived });
+    const timing: Timing = { requestId, mode: "ellie", at: arrived };
+    timings.set(id, timing);
     const abort = new AbortController();
     aborts.set(id, abort);
     const reply = new Promise<string>((resolve, reject) => waiting.set(id, { resolve, reject }));
@@ -363,6 +422,8 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       log.info({ withdrawn }, "live turn abandoned by the frontend");
     });
     const timer = setTimeout(() => settleLive(id, `No reply within ${Math.round(timeoutMs / 1000)} s`, true), timeoutMs);
+    // Every turn says something within about 10 s: a slow model or a queue behind a slow turn gets the holding line.
+    const hold = config.liveHoldMs > 0 ? setTimeout(() => settleLive(id, HOLD_LINE, false, HELD), config.liveHoldMs) : undefined;
     // Streamed: {"status"} lines while tools run, then {"reply"} or {"error"}.
     const line = (o: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
     if (body.stream === true) {
@@ -372,7 +433,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
     try {
       const text = afterOpener(await reply, opener);
       done = true;
-      if (body.stream === true) { line({ reply: text }); res.end(); } else send(res, 200, { reply: text });
+      if (body.stream === true) { line({ reply: text, timing: timingOf(timing) }); res.end(); } else send(res, 200, { reply: text });
     } catch (err) {
       done = true;
       const message = err instanceof Error ? err.message : String(err);
@@ -383,6 +444,7 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       attached.delete(id);
       aborts.delete(id);
       clearTimeout(timer);
+      clearTimeout(hold);
       active.delete(requestId);
     }
   });

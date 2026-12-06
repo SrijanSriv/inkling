@@ -1,0 +1,79 @@
+# Ellie Live iPhone bench: the voice frontend's on-device parts (end-of-turn detection, streaming ASR, Kokoro TTS).
+# Generate and build: xcodegen && xcodebuild -scheme Bench -destination id=<udid> DEVELOPMENT_TEAM=<team> -allowProvisioningUpdates
+name: EllieBench
+options:
+  bundleIdPrefix: local.ellielive
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio
+    exactVersion: 0.18.5
+targets:
+  Bench:
+    type: application
+    platform: iOS
+    sources:
+      - path: Bench
+        excludes: [turns]
+      - path: Bench/turns
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: FluidAudio
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        COREML_CODEGEN_LANGUAGE: None  # SmartTurn.swift and its neighbours wrap the models by hand
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        PRODUCT_BUNDLE_IDENTIFIER: local.ellielive.bench
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+  Voice:
+    type: application
+    platform: iOS
+    sources:
+      - path: Voice
+      - path: Bench/SmartTurn.swift
+      - path: Bench/Turn.swift
+      - path: Bench/models
+        excludes: [parity.json, vad_parity.json]
+      - path: LFM/lfm_bridge.cpp
+      - path: LFM/lfm_bridge.h
+    dependencies:
+      - package: FluidAudio
+      - sdk: Metal.framework
+      - sdk: Accelerate.framework
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        # LFM2.5-Audio: static libraries from LFM/build-lfm-ios.sh (llama.cpp PR 18641), reached through LFM/lfm_bridge.
+        SWIFT_OBJC_BRIDGING_HEADER: LFM/lfm_bridge.h
+        HEADER_SEARCH_PATHS: ["$(PROJECT_DIR)/build/lfm/include", "$(PROJECT_DIR)/LFM"]
+        LIBRARY_SEARCH_PATHS: ["$(PROJECT_DIR)/build/lfm/lib"]
+        OTHER_LDFLAGS: ["-lliquid-audio", "-lmtmd", "-lcommon", "-lllama", "-lggml", "-lggml-base", "-lggml-cpu", "-lggml-metal", "-lggml-blas", "-lbuild_info", "-lc++"]
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        CODE_SIGN_STYLE: Automatic
+        COREML_CODEGEN_LANGUAGE: None
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Ellie
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Ellie listens while voice mode is open. Speech is recognized on this phone.
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Screen recordings of your conversations are saved to Photos when you turn that on.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        PRODUCT_BUNDLE_IDENTIFIER: local.ellielive.voice
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: Voice/Info.plist
+      properties:
+        UIBackgroundModes: [audio]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true

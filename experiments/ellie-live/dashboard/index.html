@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ellie Live evaluation</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#fbfaf8; --fg:#1d1d1b; --muted:#6b6a66; --line:#e4e1da; --card:#fff; --a:#2f6fb0; --b:#c2682c; --ok:#2e7d4f; --bad:#b23a3a; --warn:#a77a12; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --fg:#ecebe7; --muted:#9b9993; --line:#2c2b29; --card:#1e1e1c; --a:#6fa6dc; --b:#e39360; --ok:#5fb383; --bad:#e06a6a; --warn:#d8b04b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; gap:24px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; }
+  nav button { background:none; border:0; color:var(--muted); font:inherit; padding:4px 8px; cursor:pointer; border-radius:6px; }
+  nav button.on { color:var(--fg); background:var(--line); }
+  main { padding:20px 24px; max-width:1200px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .card .v { font-size:22px; font-variant-numeric:tabular-nums; }
+  .card .k { color:var(--muted); font-size:12px; }
+  .card .d { color:var(--muted); font-size:12px; margin-top:4px; }
+  h2 { font-size:15px; margin:24px 0 10px; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  td, th { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; font-size:13px; }
+  th { color:var(--muted); font-weight:500; }
+  tr.sel { background:var(--line); }
+  tbody tr { cursor:pointer; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  .note { color:var(--muted); font-size:12px; max-width:760px; }
+  svg text { fill:var(--muted); font-size:11px; }
+  input, select, textarea { font:inherit; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  button.act { font:inherit; background:var(--fg); color:var(--bg); border:0; border-radius:6px; padding:5px 10px; cursor:pointer; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  .hidden { display:none; }
+  .scale button { width:34px; }
+  .scale button.on { background:var(--a); color:#fff; }
+  pre { white-space:pre-wrap; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ellie Live</h1>
+  <nav id="nav"></nav>
+  <span class="note" id="gen"></span>
+</header>
+<main id="main"></main>
+<script>
+const views = { overview, injection, distributions, tasks, listening, data };
+let S = null;
+const $ = (h) => { const t = document.createElement("template"); t.innerHTML = h.trim(); return t.content.firstChild; };
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const fmt = (v, u) => v == null ? "not measured" : (typeof v === "number" ? (u === "%" ? (v * 100).toFixed(1) + "%" : (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)) + (u ? " " + u : "")) : v);
+
+async function load() {
+  try { S = await (await fetch("/results/summary.json")).json(); } catch { S = null; }
+  document.getElementById("gen").textContent = S ? `data recorded ${new Date(S.generated_wall).toLocaleString()} on ${S.environment.machine}` : "no summary.json yet: run summarize.py";
+  const nav = document.getElementById("nav");
+  for (const name of Object.keys(views)) {
+    const b = $(`<button>${name}</button>`); b.onclick = () => { location.hash = name; }; nav.append(b);
+  }
+  addEventListener("hashchange", () => show(location.hash.slice(1)));
+  show(location.hash.slice(1) || "overview");
+}
+function show(name) {
+  if (!views[name]) name = "overview";
+  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("on", b.textContent === name);
+  const m = document.getElementById("main"); m.innerHTML = ""; views[name](m);
+}
+
+function overview(m) {
+  if (!S) return m.append($(`<p class="note">Nothing recorded yet.</p>`));
+  const groups = [...new Set(S.metrics.map((x) => x.group))];
+  for (const g of groups) {
+    m.append($(`<h2>${esc(g)}</h2>`));
+    const grid = $(`<div class="grid"></div>`);
+    for (const x of S.metrics.filter((x) => x.group === g)) {
+      grid.append($(`<div class="card"><div class="k">${esc(x.name)}</div><div class="v">${esc(fmt(x.value, x.unit))}</div><div class="d">${x.n != null ? "n=" + x.n + " · " : ""}${esc(x.detail ?? "")}</div></div>`));
+    }
+    m.append(grid);
+  }
+  m.append($(`<h2>Environment</h2>`));
+  m.append($(`<pre>${esc(JSON.stringify(S.environment, null, 1))}</pre>`));
+}
+
+function injection(m) {
+  if (!S?.injection) return m.append($(`<p class="note">No injection run recorded.</p>`));
+  m.append($(`<p class="note">Each trial: a synthetic user asks something Moshi cannot know; the deterministic backend's result arrives after a delay and is injected through Moshi's text stream. Scores come from Whisper large-v3-turbo transcripts of Moshi's audio, not from the injected text. Frame-clocked: times are conversation time, not wall time on this Mac.</p>`));
+  const t = $(`<table><thead><tr><th>kind</th><th>n</th><th>exact (name+place+digits)</th><th>content (place+digits)</th><th>name heard</th><th>wait for opening p50</th><th>inject→heard p50</th><th>injected over user speech</th></tr></thead><tbody></tbody></table>`);
+  for (const k of S.injection.by_kind) t.tBodies[0].append($(`<tr><td>${k.kind}</td><td>${k.n}</td><td>${fmt(k.exact,"%")}</td><td>${fmt(k.content,"%")}</td><td>${fmt(k.name,"%")}</td><td>${fmt(k.wait_ms_p50,"ms")}</td><td>${fmt(k.heard_ms_p50,"ms")}</td><td>${fmt(k.overlap,"%")}</td></tr>`));
+  m.append(t);
+  m.append($(`<h2>Trials</h2>`));
+  const detail = $(`<div class="card hidden"></div>`);
+  const tt = $(`<table><thead><tr><th>id</th><th>result(s)</th><th>Moshi said (ASR)</th><th>exact</th></tr></thead><tbody></tbody></table>`);
+  for (const r of S.injection.trials) {
+    const tr = $(`<tr><td>${esc(r.id)}</td><td>${r.facts.map(esc).join("<br>")}</td><td>${esc(r.transcript)}</td><td>${r.exact.map((e) => e ? '<span class="ok">yes</span>' : '<span class="bad">no</span>').join(" ")}</td></tr>`);
+    tr.onclick = () => { for (const x of tt.querySelectorAll("tr")) x.classList.remove("sel"); tr.classList.add("sel"); timeline(detail, r); };
+    tt.tBodies[0].append(tr);
+  }
+  m.append(detail); m.append(tt);
+}
+
+// Synchronized tracks for one trial: user audio, assistant audio, result arrival, injection, heard.
+function timeline(el, r) {
+  el.classList.remove("hidden");
+  const W = 1100, H = 150, total = r.total_s, x = (s) => 40 + (s / total) * (W - 60);
+  const env = (vals, y, color) => vals ? `<path fill="${color}" opacity=".75" d="M${x(0)},${y} ${vals.map((v, i) => `L${x(i * r.frame_s)},${y - Math.min(1, v * 8) * 22}`).join(" ")} L${x(vals.length * r.frame_s)},${y} Z"/>` : `<text x="${x(0)}" y="${y - 6}">audio envelope not saved for this trial</text>`;
+  const mark = (s, label, color, y0 = 10) => s == null ? "" : `<line x1="${x(s)}" x2="${x(s)}" y1="${y0}" y2="${H - 20}" stroke="${color}" stroke-dasharray="3 3"/><text x="${x(s) + 3}" y="${y0 + 8}" style="fill:${color}">${label}</text>`;
+  const ticks = Array.from({ length: Math.floor(total) + 1 }, (_, i) => `<text x="${x(i)}" y="${H - 4}">${i}s</text>`).join("");
+  el.innerHTML = `<div class="row"><b>${esc(r.id)}</b><span class="muted">${esc(r.voice)} · backend delay ${r.delay_s}s</span>${r.audio ? `<audio controls src="/results/${esc(r.audio)}"></audio>` : ""}</div>
+  <div style="overflow-x:auto" id="tl"><svg width="${W}" height="${H}">
+    <text x="0" y="38">user</text>${env(r.env_user, 40, "var(--a)")}
+    <text x="0" y="88">Ellie</text>${env(r.env_bot, 90, "var(--b)")}
+    ${r.arrive_s.map((s, i) => mark(s, "result " + (i + 1) + " arrives", "var(--warn)", 10 + i * 12)).join("")}
+    ${r.inject_s.map((s, i) => mark(s, "injected", "var(--ok)", 100 + i * 12)).join("")}
+    ${mark(r.heard_s, "heard (ASR)", "var(--fg)", 118)}
+    ${ticks}
+  </svg></div>
+  <div class="note">Zoom: use the browser zoom or scroll horizontally. Waveform heights are RMS per 80 ms frame.</div>`;
+}
+
+function hist(values, unit, deadline) {
+  const W = 520, H = 150, lo = Math.min(...values), hi = Math.max(...values, deadline ?? -Infinity), bins = 30;
+  const w = (hi - lo) / bins || 1, counts = new Array(bins).fill(0);
+  for (const v of values) counts[Math.min(bins - 1, Math.floor((v - lo) / w))]++;
+  const max = Math.max(...counts), x = (v) => 30 + ((v - lo) / (hi - lo || 1)) * (W - 40);
+  return `<svg width="${W}" height="${H}">${counts.map((c, i) => `<rect x="${x(lo + i * w)}" y="${H - 20 - (c / max) * (H - 40)}" width="${(W - 40) / bins - 1}" height="${(c / max) * (H - 40)}" fill="var(--a)"/>`).join("")}
+    ${deadline != null ? `<line x1="${x(deadline)}" x2="${x(deadline)}" y1="10" y2="${H - 20}" stroke="var(--bad)"/><text x="${x(deadline) + 3}" y="18" style="fill:var(--bad)">deadline ${deadline} ${unit}</text>` : ""}
+    <text x="30" y="${H - 4}">${lo.toFixed(0)} ${unit}</text><text x="${W - 60}" y="${H - 4}">${hi.toFixed(0)} ${unit}</text></svg>`;
+}
+const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); const i = (s.length - 1) * p; return s[Math.floor(i)] + (s[Math.ceil(i)] - s[Math.floor(i)]) * (i % 1); };
+
+function distributions(m) {
+  if (!S?.distributions?.length) return m.append($(`<p class="note">No distributions recorded.</p>`));
+  for (const d of S.distributions) {
+    const v = d.values;
+    m.append($(`<div class="card" style="margin-bottom:12px"><div class="row"><b>${esc(d.name)}</b><span class="muted">n=${v.length} · p50 ${pct(v,.5).toFixed(1)} · p90 ${pct(v,.9).toFixed(1)} · p95 ${pct(v,.95).toFixed(1)}${v.length >= 1000 ? " · p99 " + pct(v,.99).toFixed(1) : ""} · min ${Math.min(...v).toFixed(1)} · max ${Math.max(...v).toFixed(1)} ${esc(d.unit)}</span></div>${hist(v, d.unit, d.deadline)}<div class="note">${esc(d.detail ?? "")}</div></div>`));
+  }
+}
+
+function tasks(m) {
+  m.append($(`<p class="note">The task runtime with the deterministic backend (results after a fixed delay). Submit, revise and cancel tasks and watch events arrive. Speech interruption is not a cancel: only the cancel button stops a task.</p>`));
+  const form = $(`<div class="row"><input id="obj" size="50" placeholder="objective, e.g. where is my friend waiting"><button class="act" id="go">delegate</button></div>`);
+  const list = $(`<table><thead><tr><th>task</th><th>rev</th><th>state</th><th>objective</th><th></th></tr></thead><tbody></tbody></table>`);
+  const log = $(`<pre class="card" style="max-height:300px;overflow:auto"></pre>`);
+  m.append(form, list, $(`<h2>Events</h2>`), log);
+  const refresh = async () => {
+    const ts = await (await fetch("/v1/tasks")).json();
+    list.tBodies[0].innerHTML = "";
+    for (const t of ts.reverse()) {
+      const tr = $(`<tr><td>${t.id.slice(0, 8)}</td><td>${t.revision}</td><td>${t.state}</td><td>${esc(t.objective)}${t.instructions.map((i) => "<br>+ " + esc(i)).join("")}</td><td><button>revise</button> <button>cancel</button></td></tr>`);
+      const [rev, can] = tr.querySelectorAll("button");
+      rev.onclick = async () => { const i = prompt("new instruction"); if (i) await fetch(`/v1/tasks/${t.id}/revise`, { method: "POST", body: JSON.stringify({ instruction: i }) }); refresh(); };
+      can.onclick = async () => { await fetch(`/v1/tasks/${t.id}/cancel`, { method: "POST" }); refresh(); };
+      list.tBodies[0].append(tr);
+    }
+  };
+  form.querySelector("#go").onclick = async () => {
+    const objective = form.querySelector("#obj").value.trim(); if (!objective) return;
+    await fetch("/v1/tasks", { method: "POST", body: JSON.stringify({ requestId: crypto.randomUUID(), objective }) });
+    refresh();
+  };
+  const t0 = performance.now();
+  const es = new EventSource("/v1/events");
+  es.onmessage = (e) => { log.textContent = `${((performance.now() - t0) / 1000).toFixed(2)}s ${e.data}\n` + log.textContent; refresh(); };
+  addEventListener("hashchange", () => es.close(), { once: true });
+  refresh();
+}
+
+function listening(m) {
+  const pairs = S?.listening ?? [];
+  if (!pairs.length) return m.append($(`<p class="note">No listening pairs prepared.</p>`));
+  m.append($(`<p class="note">Blind A/B. Order is randomized per pair and the systems are revealed only after you submit. Ratings are saved to results/ratings.jsonl with the run configuration.</p>`));
+  let i = 0;
+  const box = $(`<div class="card"></div>`); m.append(box);
+  const scales = ["naturalness", "voice quality", "emotional appropriateness", "conversational timing"];
+  const render = () => {
+    const p = pairs[i]; if (!p) { box.innerHTML = "All pairs rated. Thank you."; return; }
+    const flip = Math.random() < 0.5, [A, B] = flip ? [p.b, p.a] : [p.a, p.b];
+    const rating = { pair: p.id, order: flip ? "ba" : "ab", scores: { A: {}, B: {} }, prefer: null };
+    box.innerHTML = `<div class="row"><b>Pair ${i + 1} of ${pairs.length}</b><span class="muted">${esc(p.prompt)}</span></div>
+      ${["A", "B"].map((side, j) => `<div class="row"><b style="width:20px">${side}</b><audio controls src="/results/${esc([A, B][j].file)}"></audio></div>
+        ${scales.map((s) => `<div class="row scale" data-side="${side}" data-scale="${s}"><span style="width:200px" class="muted">${s}</span>${[1,2,3,4,5].map((n) => `<button data-n="${n}">${n}</button>`).join("")}</div>`).join("")}`).join("<hr>")}
+      <div class="row"><span class="muted">overall preference</span><select id="pref"><option value="">choose</option><option>A</option><option>B</option><option>same</option></select><button class="act" id="sub">submit</button></div><div id="rev"></div>`;
+    for (const row of box.querySelectorAll(".scale")) for (const b of row.querySelectorAll("button")) b.onclick = () => {
+      for (const x of row.querySelectorAll("button")) x.classList.remove("on"); b.classList.add("on");
+      rating.scores[row.dataset.side][row.dataset.scale] = +b.dataset.n;
+    };
+    box.querySelector("#sub").onclick = async () => {
+      rating.prefer = box.querySelector("#pref").value || null;
+      if (!rating.prefer) return alert("choose an overall preference");
+      rating.systems = { A: A.label, B: B.label }; rating.config = p.config;
+      await fetch("/ratings", { method: "POST", body: JSON.stringify(rating) });
+      box.querySelector("#rev").innerHTML = `<p>A was <b>${esc(A.label)}</b>, B was <b>${esc(B.label)}</b>.</p><button class="act">next pair</button>`;
+      box.querySelector("#rev button").onclick = () => { i++; render(); };
+    };
+  };
+  render();
+}
+
+async function data(m) {
+  const files = await (await fetch("/files")).json();
+  m.append($(`<p class="note">Raw recorded data: JSONL event traces, JSON results, CSV summaries, configuration manifests and synthetic audio samples.</p>`));
+  const ul = $(`<ul></ul>`);
+  for (const f of files.filter((f) => /\.(jsonl|json|csv|wav)$/.test(f))) ul.append($(`<li><a href="/results/${esc(f)}" download>${esc(f)}</a></li>`));
+  m.append(ul);
+}
+
+load();
+</script>
+</body>
+</html>
