@@ -3,7 +3,6 @@ import path from "node:path";
 import {
   Browsers,
   DisconnectReason,
-  fetchLatestBaileysVersion,
   isJidGroup,
   isLidUser,
   isPnUser,
@@ -15,6 +14,7 @@ import {
   type WAMessage,
   type WASocket,
 } from "baileys";
+import { currentWaVersion } from "./wa-version.js";
 import type { User } from "./config.js";
 import { baileysLog, log } from "./log.js";
 import { inboxFile, linkedMarker, loadInbox, personalDir as dir, type FromWorker, type Inbox, type ToWorker } from "./personal-shared.js";
@@ -105,7 +105,7 @@ async function startPersonal(user: User, pairing = false): Promise<void> {
   const notify = (text: string) => tell({ type: "notify", userId: user.id, text });
   stop(user.id);
   const { state, saveCreds } = useSealedAuthState(path.join(dir(user.id), "auth"));
-  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  const { version } = await currentWaVersion();
   const sock = makeWASocket({
     auth: state,
     version,

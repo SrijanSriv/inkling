@@ -6,7 +6,6 @@ import {
   Browsers,
   DisconnectReason,
   downloadMediaMessage,
-  fetchLatestBaileysVersion,
   isJidGroup,
   isLidUser,
   isPnUser,
@@ -20,6 +19,7 @@ import {
   type WAMessageKey,
   type WASocket,
 } from "baileys";
+import { currentWaVersion } from "./wa-version.js";
 import qrcode from "qrcode-terminal";
 import { config } from "./config.js";
 import { REPLAY_WITHIN_MS } from "./handoff.js";
@@ -67,7 +67,7 @@ const sent = new Map<string, proto.IMessage>();
 export async function startWhatsApp(onMessage: OnMessage, onConnected?: OnConnected): Promise<void> {
   if (released) return;
   const { state, saveCreds } = await useMultiFileAuthState(path.join(config.dataDir, "auth"));
-  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  const { version } = await currentWaVersion();
   // Handover can happen while a scheduled reconnect is preparing its socket.
   if (released) return;
 
