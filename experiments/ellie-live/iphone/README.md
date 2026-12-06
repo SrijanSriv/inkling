@@ -11,14 +11,23 @@ conversations. Until srijan says otherwise:
 - Reading is fine: copy `Library/Caches/diag.log` and `Documents/Conversations/<start>/` to read feedback,
   then delete the copies.
 
-The installed build is commit `508da01`, installed 2026-12-06 at srijan's request (before it, `544a82c`, `08024da`, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
+The installed build is commit `NEWCOMMIT`, installed 2026-12-06 at srijan's request (before it, `508da01`, `544a82c`, `08024da`, `0b74c97`, `b021275`, `7107b8b`, `d4b625c`, `9bb5d32`, `6311bfc`, `8bcfc57`, `c369866`, `75e79bd` and `5aa8e8d`; srijan unfroze the version for
 this install; the rules above apply again from here). It is daa2e0a plus the items below. Defaults: Parakeet,
 Kokoro + fillers, Apple notes, keep audio on. LFM runs only if srijan picks it in Settings, which starts its 1.1 GB
 download. The Pi runs streamed direct mode (#15), per-turn timing (#16), the voice-call prompt (#17) and
 gemini-3.1-flash-lite for voice turns (#18), and a second model request when the first is silent for 1.2 s (#19), streamed tool status plus interruption context (#20), and honest per-tool status lines, one-sentence replies and `live-timing.jsonl` (#21), openers (#22), and streamed
 sentences, drafts and saved turns (#23), openers said first (#24), draft wait and withdrawn turns (#25), a slow draft racing the turn's own request (#26), and no model fillers in voice app replies (#27). Fixes waiting for the next install go in the list below.
 
-### In the installed build (508da01)
+### In the installed build (NEWCOMMIT)
+
+- Answers start with "uhm" instead of a hum: Ellie's Kokoro voice cut out of "And um, the thing is", the "uh" held,
+  level then rising at the end (205 -> 222 Hz, 0.5 s; `Voice/um-rise.f32`, rebuilt with `make_um_samples.py`).
+  srijan picked it by ear from `results/um-choices.m4a` (local): "the hums sound not very natural still". Whisper
+  hears it as "Um".
+- Settings, Voice: "Start answers with uhm" (on by default). Off, answers start straight away, with no "yeah" in
+  its place.
+
+### Earlier, in 508da01
 
 - One hum, level and then rising at its end (200 to 242 Hz, 1.25 s, `Voice/hum-4.f32`), picked by srijan by ear from
   `results/hum-rise-choices.m4a` (local): "when somebody wants to answer something, the hmm rises a little in the end".

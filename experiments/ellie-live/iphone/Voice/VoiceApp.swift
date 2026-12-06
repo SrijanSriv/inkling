@@ -396,6 +396,7 @@ struct SettingsView: View {
                         Text("LFM (experimental)").tag("lfm")
                     }
                     .onChange(of: settings.voice) { VoiceModels.shared.warmUp() }
+                    Toggle("Start answers with \u{201C}uhm\u{201D}", isOn: $settings.startWithUm)
                     if settings.voice == "lfm" {
                         Picker("Notes written by", selection: $settings.notes) {
                             Text("Apple").tag("apple")

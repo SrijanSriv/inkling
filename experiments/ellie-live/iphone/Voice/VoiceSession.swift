@@ -768,8 +768,9 @@ final class VoiceSession: ObservableObject {
         // The moment the turn ends (Kokoro voice only): a hum on a turn that gets a real answer, else
         // "yeah" to a statement. A revised turn (they spoke again while she thought) already had its own.
         let kind = lfm == nil && !revising ? Openers.kind(of: words) : nil
-        let hum = kind != nil ? Ack.next() : nil
-        let ack = hum ?? (lfm == nil && !revising ? Backchannel.pick(for: words, using: &rng) : nil)
+        let hum = kind != nil && settings.startWithUm ? Ack.next() : nil
+        // With the um switched off, an answer starts with nothing (not "yeah" in its place).
+        let ack = hum ?? (lfm == nil && !revising && kind == nil ? Backchannel.pick(for: words, using: &rng) : nil)
         openerSaid = hum  // the answer waits for the hum to finish instead of cutting it off
         draftNote = (turnCount % 2 == 1) ? "draft on, none fired" : "draft off"
         if let a = ack, let s = VoiceModels.shared.fillers[a] {
@@ -1240,9 +1241,10 @@ enum Bridges {
 /// changed shape 4 to 5 times as much per 10 ms and were heard as "huh, mama, mama". Made by
 /// experiments/ellie-live/iphone/make_hums.py.
 enum Ack {
-    // Level, then rising at the end (200 -> 242 Hz, 1.2 s): "when somebody wants to answer something, the hmm
-    // rises a little in the end" (srijan, 2026-12-06, chosen by ear from results/hum-rise-choices.m4a).
-    static let hums = ["hum-4"]
+    // "Uhm" in Ellie's voice, the "uh" held, level then rising at the end like the hum before it (205 -> 222 Hz,
+    // 0.5 s): picked by srijan by ear from results/um-choices.m4a on 2026-12-06 over hum-4 ("the hums sound not
+    // very natural still"). Rebuild with make_um_samples.py (um-uhm-rise.wav, 30 ms of silence before, 20 after).
+    static let hums = ["um-rise"]
     @MainActor private static var turn = 0
     @MainActor static func next() -> String { defer { turn += 1 }; return hums[turn % hums.count] }
 }

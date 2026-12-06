@@ -47,6 +47,8 @@ final class Settings: ObservableObject {
     @Published var keepAudio: Bool { didSet { defaults.set(keepAudio, forKey: "keepAudio") } }
     /// A conversation ends by itself after this many minutes with nobody speaking (0: never).
     @Published var silenceMinutes: Int { didSet { defaults.set(silenceMinutes, forKey: "silenceMinutes") } }
+    /// The "uhm" Ellie says before a real answer (Ack). On by default; off, answers start straight away.
+    @Published var startWithUm: Bool { didSet { defaults.set(startWithUm, forKey: "startWithUm") } }
 
     init() {
         url = defaults.string(forKey: "url") ?? ""
@@ -62,6 +64,7 @@ final class Settings: ObservableObject {
         notes = defaults.string(forKey: "notes") ?? "apple"
         keepAudio = defaults.object(forKey: "keepAudio") as? Bool ?? true
         silenceMinutes = defaults.object(forKey: "silenceMinutes") as? Int ?? 3
+        startWithUm = defaults.object(forKey: "startWithUm") as? Bool ?? true
         importDroppedSecret()
     }
 
