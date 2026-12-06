@@ -387,7 +387,13 @@ export function startLiveTurns(deps: LiveDeps): void {
   // Node closes an idle connection after 5 s, and turns come further apart: keep the phone's connection for two
   // minutes so a turn doesn't wait for a new one over Tailscale (10-120 ms from the Mac, 2026-12-06).
   server.keepAliveTimeout = 120_000;
-  server
-    .listen(config.livePort, config.liveHost, () => log.info(`live turns listening on ${config.liveHost}:${config.livePort}`))
-    .on("error", (err) => log.error({ err }, "live turns could not start"));
+  // After a reboot the service can start before Tailscale has its address (2026-12-06 04:54: the phone got
+  // "can't reach Ellie" for hours): keep trying every 10 s until the address exists.
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code !== "EADDRNOTAVAIL") return log.error({ err }, "live turns could not start");
+    log.warn(`${config.liveHost} isn't up yet; live turns will try again in 10 s`);
+    setTimeout(listen, 10_000);
+  });
+  const listen = () => server.listen(config.livePort, config.liveHost, () => log.info(`live turns listening on ${config.liveHost}:${config.livePort}`));
+  listen();
 }
