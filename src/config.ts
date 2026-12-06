@@ -47,6 +47,8 @@ export const config = {
   liveFallbackModel: process.env.INKLING_LIVE_FALLBACK_MODEL || undefined,
   /** Also start the fallback when the main provider has sent nothing for this long (0 = only after a failure). */
   liveFallbackAfterMs: Number(process.env.INKLING_LIVE_FALLBACK_AFTER_MS ?? 2500),
+  /** Speculative voice drafts stop once this many Gemini requests went out in the last minute (free keys allow 15). */
+  liveDraftMaxPerMinute: Number(process.env.INKLING_LIVE_DRAFT_MAX_PER_MINUTE ?? 9),
   /** Reasoning effort for the fallback model, if it reasons (gpt-oss: "low" keeps first words fast); unset = its default. */
   liveFallbackEffort: (process.env.INKLING_LIVE_FALLBACK_EFFORT || undefined) as "low" | "medium" | "high" | undefined,
   whisperSecret: process.env.INKLING_WHISPER_SECRET || undefined,

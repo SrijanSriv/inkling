@@ -8,6 +8,7 @@ import OpenAI from "openai";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
+import { geminiLoad } from "./gemini.js";
 import { responses, backgroundTuned, hedgedStream, type ResponseParams, type ResponseStream } from "./ai.js";
 import { log } from "./log.js";
 import { appendFile } from "node:fs/promises";
@@ -305,6 +306,14 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
       // A speculative first step for words the person may not have finished (requestId is the draft's id). It runs
       // outside the queue, writes nothing, and stops when the frontend goes away before it is used.
       if (!deps.available()) return send(res, 503, { error: "Ellie's WhatsApp is not connected right now" });
+      // A draft is optional: skip it when Gemini is near its per-minute limit, so the real turn still gets through.
+      if (config.provider === "gemini") {
+        const load = geminiLoad();
+        if (load.cooling || load.lastMinute >= config.liveDraftMaxPerMinute) {
+          log.info(load, "live draft skipped: rate budget");
+          return send(res, 200, { drafted: false });
+        }
+      }
       const now = Date.now();
       for (const [k, d] of drafts) if (now - d.at > DRAFT_MS) drafts.delete(k);
       if (drafts.has(requestId)) return send(res, 409, { error: "this draft id is in use" });

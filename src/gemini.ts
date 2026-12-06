@@ -117,11 +117,33 @@ function responseOf(completion: Completion): OpenAI.Responses.Response {
   } as OpenAI.Responses.Response;
 }
 
+// Free keys allow about 15 requests a minute for the whole key, and a voice turn may spend several. The voice app's
+// speculative drafts check this before spending one, so they never take the requests real turns need.
+const sent: number[] = [];
+let coolUntil = 0;
+async function counted<T>(call: () => Promise<T>): Promise<T> {
+  sent.push(Date.now());
+  try { return await call(); }
+  catch (error) {
+    if (error instanceof OpenAI.APIError && error.status === 429) {
+      const said = /retry in ([\d.]+)\s*s/i.exec(error.message)?.[1];
+      coolUntil = Date.now() + Math.min(said ? Number(said) * 1000 : 60_000, 600_000);
+    }
+    throw error;
+  }
+}
+/** Gemini requests in the last minute, and whether a rate limit asked us to wait. */
+export function geminiLoad(): { lastMinute: number; cooling: boolean } {
+  const now = Date.now();
+  while (sent.length && now - sent[0] > 60_000) sent.shift();
+  return { lastMinute: sent.length, cooling: now < coolUntil };
+}
+
 async function streamed(params: ResponseParams, added: (name: string)=>void,
   text: (event: {delta:string;itemId:string})=>void, options?: {signal?:AbortSignal}): Promise<OpenAI.Responses.Response> {
   // Gemini sometimes omits tool-call indexes. Consume raw chunks instead of the SDK accumulator,
   // using call IDs to join fragments and retaining the provider's signature metadata unchanged.
-  const create = () => gemini().chat.completions.create({...bodyOf(params),stream:true,stream_options:{include_usage:true}},options);
+  const create = () => counted(() => gemini().chat.completions.create({...bodyOf(params),stream:true,stream_options:{include_usage:true}},options));
   const stream = await (async () => {
     try { return await create(); }
     catch (error) {
@@ -184,7 +206,7 @@ async function streamed(params: ResponseParams, added: (name: string)=>void,
 
 export function geminiResponses(): Responses {
   return {
-    create: async (params,options) => responseOf(await gemini().chat.completions.create(bodyOf(params),options)),
+    create: async (params,options) => responseOf(await counted(() => gemini().chat.completions.create(bodyOf(params),options))),
     stream: (params,options): ResponseStream => {
       const listeners: ((event: {item:OpenAI.Responses.ResponseOutputItem})=>void)[] = [];
       const textListeners: ((event: {delta:string;itemId:string})=>void)[] = [];
