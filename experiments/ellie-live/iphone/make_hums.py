@@ -3,12 +3,16 @@
 Sources, both Kokoro af_heart cut out of the middle of "And ... the thing is" (Openers.cut):
   hum-2: phonemes "ˈmmm," at speed 0.5 (synthesizeFromPhonemesDetailed)
   hum-3: text "Hmmm," at speed 0.6
-Then: make_hums.py <source.wav> <out.wav> 0.85 "0:205,0.25:210,1:170" and write the samples as little-endian
+Then: make_hums.py <source.wav> <out.wav> 0.85 "0:205,0.25:210,1:170" [breath tail fade] and write the samples as little-endian
 float32 at 24 kHz. Needs numpy and soundfile.
 """
 import sys, numpy as np, soundfile as sf
 src, out, dur, pts = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
 breath = float(sys.argv[5]) if len(sys.argv) > 5 else 0.02
+# How loud the end stays (1 = as loud as the start) and how long it fades: a hum that rises at its end must not
+# fade away while it rises.
+tail = float(sys.argv[6]) if len(sys.argv) > 6 else 0.75
+fade = float(sys.argv[7]) if len(sys.argv) > 7 else 0.2
 x, sr = sf.read(src, dtype='float32'); n = 1024; hop = 256
 def per(f):
     f = f - f.mean(); ac = np.correlate(f, f, 'full')[len(f)-1:]; lo, hi = sr // 400, sr // 70
@@ -40,8 +44,8 @@ for k, i in enumerate(idx):
     a = 1 + 0.03 * rng.standard_normal(); e = min(N, i + len(g)); src_sig[i:e] += a * g[:e - i]
 src_sig += breath * rng.standard_normal(N) * np.abs(src_sig).max()
 y = np.convolve(src_sig, h)[:N]
-env = np.ones(N); fi, fo = int(.06 * sr), int(.2 * sr)
-env[:fi] = np.linspace(0, 1, fi) ** 2; env[-fo:] = np.linspace(1, 0, fo) ** 1.5; env *= np.linspace(1, 0.75, N)
+env = np.ones(N); fi, fo = int(.06 * sr), int(fade * sr)
+env[:fi] = np.linspace(0, 1, fi) ** 2; env[-fo:] = np.linspace(1, 0, fo) ** 1.5; env *= np.linspace(1, tail, N)
 y = y * env; y *= 0.8 * np.abs(x).max() / (np.abs(y).max() + 1e-9)
 sf.write(out, np.concatenate([np.zeros(int(.03 * sr)), y, np.zeros(int(.02 * sr))]).astype(np.float32), sr)
 print(f"{out.split('/')[-1]}: {len(keep)} frames, base {base_hz:.0f} Hz")
