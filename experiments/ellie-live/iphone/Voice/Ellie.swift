@@ -127,6 +127,20 @@ enum Ellie {
         }
     }
 
+    /// Where a reply's wait went, from the phone's times and the Pi's own durations for the same request (no shared
+    /// clock): "network" is the phone's wait for the first words minus the Pi's, so it holds both trips and the Pi's
+    /// own work before the model. Durations and the provider only, never words.
+    private static func split(_ id: String, sent: Date, headers: Double, firstWords: Double?, pi: [String: Any]) {
+        let ms = { (x: Double?) in x.map { String(Int($0 * 1000)) } ?? "-" }
+        let n = { (k: String) in (pi[k] as? NSNumber)?.doubleValue }
+        let model = n("firstTokenMs"), total = Date().timeIntervalSince(sent)
+        let network = firstWords.flatMap { f in model.map { f * 1000 - $0 } }
+        Diag.log("split \(id): headers \(ms(headers)) ms, first words \(ms(firstWords)) ms, done \(ms(total)) ms on the phone; "
+            + "pi queued \(n("queuedMs").map { String(Int($0)) } ?? "-") ms, model first words \(model.map { String(Int($0)) } ?? "-") ms, "
+            + "total \(n("totalMs").map { String(Int($0)) } ?? "-") ms, provider \(pi["provider"] as? String ?? "-"); "
+            + "network and pi \(network.map { String(Int($0)) } ?? "-") ms")
+    }
+
     /// A POST to the Pi with the secret, as JSON.
     private static func post(_ settings: Settings, _ path: String, _ body: [String: Any], timeout: TimeInterval) throws -> URLRequest {
         guard let secret = settings.secret, let base = URL(string: settings.url) else { throw EllieError.notConfigured }
@@ -173,15 +187,19 @@ enum Ellie {
         // A draft started while the person was finishing; the Pi uses it only if nothing changed since.
         if let draftId { body["draftId"] = draftId }
         let req = try post(settings, "v1/turn", body, timeout: 130)
+        let sent = Date()
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 200, response.mimeType == "application/x-ndjson" {
                 // A streamed reply: {"status"} lines while Ellie's tools run, {"delta"} lines, then {"reply"} or {"error"}.
+                let headers = Date().timeIntervalSince(sent)
+                var firstWords: Double?
                 for try await line in bytes.lines {
                     guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+                    if let t = o["timing"] as? [String: Any] { split(requestId, sent: sent, headers: headers, firstWords: firstWords, pi: t) }
                     if let s = o["status"] as? String { await onStatus(s) }
-                    if let d = o["delta"] as? String { await onDelta(d) }
+                    if let d = o["delta"] as? String { if firstWords == nil { firstWords = Date().timeIntervalSince(sent) }; await onDelta(d) }
                     if let r = o["reply"] as? String { return r }
                     if let e = o["error"] as? String { throw EllieError.failed(e) }
                 }

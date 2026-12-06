@@ -80,6 +80,28 @@ class Rules:
     # Background voices keep the voice detector on. When the person's words stop changing for this long, the turn
     # ends anyway; an unchanged sentence that ends on a hanging word waits longer (the silence ceiling on top).
     stale_ms: int = 1500
+    # The silence ceiling shrinks for a finished-looking sentence as Smart Turn grows surer: ceiling_ms minus this many
+    # ms times the best score of the pause, never below ceiling_floor_ms. Hanging words keep ceiling_ms.
+    ceiling_slope_ms: int = 700
+    ceiling_floor_ms: int = 900
+
+
+class PauseHistory:
+    """How long this person pauses mid-turn and then carries on (pauses of 300 ms or more, the last 50)."""
+
+    def __init__(self):
+        self.pauses: list[int] = []
+
+    def resumed(self, ms: int) -> None:
+        if ms >= 300:
+            self.pauses = (self.pauses + [ms])[-50:]
+
+    def floor(self, rules: "Rules") -> int:
+        """The rules' floor, or the 90th-percentile pause plus 200 ms once there are 8 pauses, when that is longer."""
+        if len(self.pauses) < 8:
+            return rules.ceiling_floor_ms
+        s = sorted(self.pauses)
+        return max(rules.ceiling_floor_ms, s[min(len(s) - 1, len(s) * 9 // 10)] + 200)
 
 
 @dataclass
@@ -90,8 +112,9 @@ class Event:
 
 
 class TurnPolicy:
-    def __init__(self, rules: Rules | None = None):
+    def __init__(self, rules: Rules | None = None, floor_ms: int | None = None):
         self.rules = rules or Rules()
+        self.floor_ms = self.rules.ceiling_floor_ms if floor_ms is None else floor_ms
         self.reset()
 
     def reset(self) -> None:
@@ -101,6 +124,15 @@ class TurnPolicy:
         self.next_check = self.rules.check_after_ms
         self.last_text = ""
         self.stale = 0
+        # Smart Turn's best score in this pause: its first check matches its training; later ones often dip.
+        self.pause_best = 0.0
+
+    def ceiling(self, transcript: str | None) -> int:
+        """The silence ceiling now: shorter for a finished-looking sentence the surer Smart Turn has been."""
+        r = self.rules
+        if hanging(transcript) or self.pause_best <= 0:
+            return r.ceiling_ms
+        return max(self.floor_ms, min(r.ceiling_ms, r.ceiling_ms - int(r.ceiling_slope_ms * self.pause_best)))
 
     def wants_check(self) -> bool:
         """True when the caller should run Smart Turn on this frame."""
@@ -122,26 +154,29 @@ class TurnPolicy:
                 return Event(Phase.HARD_END, 0, "transcript unchanged")
         if speech:
             self.heard = True
-            self.silence = 0
+            paused, self.silence, self.pause_best = self.silence, 0, 0.0
             self.next_check = r.check_after_ms
             if self.phase is not Phase.LISTENING:
                 cancelled = self.phase is Phase.SOFT_END
                 self.phase = Phase.LISTENING
-                return Event(Phase.LISTENING, 0, "resumed, soft-end work cancelled" if cancelled else "resumed")
+                # silence_ms: how long the pause was, for PauseHistory.
+                return Event(Phase.LISTENING, paused, "resumed, soft-end work cancelled" if cancelled else "resumed")
             return None
         if not self.heard:
             return None
         self.silence += ms
-        if self.silence >= r.ceiling_ms:
+        limit = self.ceiling(transcript)
+        if self.silence >= limit:
             self.phase = Phase.HARD_END
-            return Event(Phase.HARD_END, self.silence, "silence ceiling")
+            return Event(Phase.HARD_END, self.silence, f"silence ceiling {limit} ms" if limit < r.ceiling_ms else "silence ceiling")
         if prob is not None:
             self.next_check += r.recheck_every_ms
+            self.pause_best = best = max(self.pause_best, prob)
             open_end = hanging(transcript)
-            weak = open_end and weakly_hanging(transcript) and prob >= r.weak_prob and self.silence >= r.weak_min_silence_ms
-            if weak or (prob >= r.hard_prob and not open_end and self.silence >= r.hard_min_silence_ms):
+            weak = open_end and weakly_hanging(transcript) and best >= r.weak_prob and self.silence >= r.weak_min_silence_ms
+            if weak or (best >= r.hard_prob and not open_end and self.silence >= r.hard_min_silence_ms):
                 self.phase = Phase.HARD_END
-                return Event(Phase.HARD_END, self.silence, f"smart turn {prob:.2f}")
+                return Event(Phase.HARD_END, self.silence, f"smart turn {best:.2f}" + (f" (now {prob:.2f})" if best > prob else ""))
             if prob >= r.soft_prob and self.phase is not Phase.SOFT_END:
                 self.phase = Phase.SOFT_END
                 return Event(Phase.SOFT_END, self.silence, f"smart turn {prob:.2f}" + (", hanging word" if open_end else ""))

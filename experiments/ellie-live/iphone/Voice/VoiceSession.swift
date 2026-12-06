@@ -469,7 +469,8 @@ final class VoiceSession: ObservableObject {
             // A soft end at Smart Turn 0.3 or more starts a draft of the answer (startDraft); 0.5 only marked the phase.
             let rules = Rules(softProb: 0.3, staleMs: apple ? 5000 : 3000)
             let bargeInWait: TimeInterval = apple ? 4 : 1.5
-            var policy = TurnPolicy(rules)
+            var pauses = PauseHistory()  // this person's mid-turn pauses, so the silence ceiling never cuts them short
+            var policy = TurnPolicy(rules, floorMs: pauses.floor(rules))
             var bestProb: Float = 0  // Smart Turn's highest score in this turn's pauses, logged at its end
             var pending: [Float] = [], chunk: [Float] = [], ring: [Float] = []
             var text = "", speechRun = 0, overRun = 0, runPeak: Float = 0
@@ -499,7 +500,7 @@ final class VoiceSession: ObservableObject {
                         if tentative == nil { echoLogged = false }
                         if !wasSpeaking {
                             // Words heard while she was thinking (a filler's echo, the room) don't carry over.
-                            policy = TurnPolicy(rules)
+                            policy = TurnPolicy(rules, floorMs: pauses.floor(rules))
                             await asr.reset()
                             text = ""
                             chunk.removeAll(keepingCapacity: true)
@@ -569,7 +570,7 @@ final class VoiceSession: ObservableObject {
                             tentative = Date()
                             pausedVoiceAt = Date()
                             pausedVoiced = 0
-                            policy = TurnPolicy(rules)
+                            policy = TurnPolicy(rules, floorMs: pauses.floor(rules))
                             await asr.reset()
                             text = ""
                             ring = tail
@@ -619,6 +620,10 @@ final class VoiceSession: ObservableObject {
                     if let e = event, e.phase == .softEnd, !hanging(text) || weaklyHanging(text), !text.trimmingCharacters(in: .whitespaces).isEmpty {
                         self.startDraft(words, why: "\(e.reason), \(e.silenceMs) ms of silence")
                     }
+                    if let e = event, e.phase == .listening {
+                        pauses.resumed(after: e.silenceMs)
+                        if e.silenceMs >= 300 { Diag.log("pause \(e.silenceMs) ms, then more words; ceiling floor now \(pauses.floor(rules)) ms") }
+                    }
                     if let e = event, e.phase == .listening, e.reason.hasPrefix("resumed, soft") { self.dropDraft("they kept talking") }
                     if let e = event, e.phase == .hardEnd {
                         // Feed the last partial chunk before deciding the turn was empty.
@@ -649,7 +654,7 @@ final class VoiceSession: ObservableObject {
                         lastText = ""
                         Diag.log("hard end (\(e.reason)); end of speech \(silence) ms ago; transcript \(text.count) characters; smart turn best \(String(format: "%.2f", bestProb))\(hanging(text) ? ", hanging word" : "")")
                         bestProb = 0
-                        self.endReason = e.reason.hasPrefix("smart turn") ? "smart turn" : e.reason
+                        self.endReason = e.reason.hasPrefix("smart turn") ? "smart turn" : e.reason.hasPrefix("silence ceiling ") ? "shorter ceiling" : e.reason
                         // Words while she thinks or speaks that never counted as the person talking (personSpoke
                         // moves the phase to hearing) are her own voice through the speaker: in the 16:13 call her
                         // "Right." came back as "eight" and got a second reply.
@@ -657,7 +662,7 @@ final class VoiceSession: ObservableObject {
                             Diag.log("words while \(self.phase == .thinking ? "thinking" : "speaking") ignored (likely echo): \(text.count) characters")
                         } else if !text.trimmingCharacters(in: .whitespaces).isEmpty { self.awaitingFirstAudio = self.lastVoiced; self.awaitingAnswer = self.lastVoiced; self.endOfTurn(words) }
                         else { self.dropDraft("no words"); self.draftTried = false; if self.phase == .hearing { self.phase = .listening } }
-                        policy = TurnPolicy(rules)
+                        policy = TurnPolicy(rules, floorMs: pauses.floor(rules))
                         await asr.reset()
                         text = ""
                         ring.removeAll(keepingCapacity: true)
