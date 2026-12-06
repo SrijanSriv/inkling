@@ -38,6 +38,8 @@ export const config = {
   liveTimeoutMs: Number(process.env.INKLING_LIVE_TIMEOUT_MS ?? 120_000),
   /** The model for the voice app's turns only (direct and ellie mode); WhatsApp keeps INKLING_MODEL. */
   liveModel: process.env.INKLING_LIVE_MODEL || undefined,
+  /** Gemini only: more voice models, in order, for when one reaches its free daily limit (each model has its own). */
+  liveModels: (process.env.INKLING_LIVE_MODELS ?? "").split(",").map(m => m.trim()).filter(Boolean),
   /** Voice-app turns only: send a second identical model request when the first is silent this long (0 = never). */
   liveHedgeMs: Number(process.env.INKLING_LIVE_HEDGE_MS ?? 0),
   /** Voice-app direct turns only: a second provider (any server speaking OpenAI's Responses API, such as Groq's

@@ -2,6 +2,8 @@ import OpenAI from "openai";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ResponseParams, Responses, ResponseStream } from "./ai.js";
+import { config } from "./config.js";
+import { log } from "./log.js";
 
 // Gemini's Chat Completions API behind the same Responses interface as every other model.
 // The raw assistant message preserves Gemini thought signatures across tool steps, only in RAM.
@@ -121,15 +123,35 @@ function responseOf(completion: Completion): OpenAI.Responses.Response {
 // speculative drafts check this before spending one, so they never take the requests real turns need.
 const sent: number[] = [];
 let coolUntil = 0;
-async function counted<T>(call: () => Promise<T>): Promise<T> {
-  sent.push(Date.now());
-  try { return await call(); }
-  catch (error) {
-    if (error instanceof OpenAI.APIError && error.status === 429) {
+// Free keys also have a daily limit per model (500 requests; "GenerateRequestsPerDayPerProjectPerModel"), and each
+// model counts on its own. The voice models are a chain (INKLING_LIVE_MODEL, then INKLING_LIVE_MODELS): one that
+// hits its daily limit is skipped until the reset, and the request goes to the next one at once.
+const spent = new Map<string, number>();
+const chain = () => [config.liveModel, ...config.liveModels].filter((m): m is string => !!m);
+function usable(model: string): string {
+  const list = chain(), from = list.indexOf(model), now = Date.now();
+  if (from < 0) return model;
+  return list.slice(from).find(m => (spent.get(m) ?? 0) <= now) ?? model;
+}
+async function counted<P extends { model?: unknown }, T>(params: P, call: (params: P) => Promise<T>): Promise<T> {
+  const asked = String(params.model);
+  let model = usable(asked);
+  for (;;) {
+    sent.push(Date.now());
+    try { return await call({ ...params, model }); }
+    catch (error) {
+      if (!(error instanceof OpenAI.APIError) || error.status !== 429) throw error;
       const said = /retry in ([\d.]+)\s*s/i.exec(error.message)?.[1];
-      coolUntil = Date.now() + Math.min(said ? Number(said) * 1000 : 60_000, 600_000);
+      const ms = said ? Number(said) * 1000 : 60_000;
+      if (/PerDay/i.test(error.message) || ms >= 3_600_000) {
+        spent.set(model, Date.now() + Math.min(ms, 24 * 3_600_000));
+        const next = usable(asked);
+        log.warn({ model, next: next === model ? undefined : next, resetMinutes: Math.round(ms / 60_000) }, "gemini daily limit reached");
+        if (next !== model) { model = next; continue; }
+      }
+      coolUntil = Date.now() + Math.min(ms, 600_000);
+      throw error;
     }
-    throw error;
   }
 }
 /** Gemini requests in the last minute, and whether a rate limit asked us to wait. */
@@ -148,7 +170,7 @@ async function streamed(params: ResponseParams, added: (name: string)=>void,
   const create = () => {
     const slow = new AbortController(), timer = setTimeout(() => slow.abort(new Error("no response in 20 s")), 20_000);
     const signal = options?.signal ? AbortSignal.any([options.signal, slow.signal]) : slow.signal;
-    return counted(() => gemini().chat.completions.create({...bodyOf(params),stream:true,stream_options:{include_usage:true}},{...options,signal}))
+    return counted(params, p => gemini().chat.completions.create({...bodyOf(p),stream:true,stream_options:{include_usage:true}},{...options,signal}))
       .catch(error => { throw slow.signal.aborted && !options?.signal?.aborted ? Object.assign(new Error("Gemini sent nothing in 20 s"), { status: 503 }) : error; })
       .finally(() => clearTimeout(timer));
   };
@@ -215,7 +237,7 @@ async function streamed(params: ResponseParams, added: (name: string)=>void,
 
 export function geminiResponses(): Responses {
   return {
-    create: async (params,options) => responseOf(await counted(() => gemini().chat.completions.create(bodyOf(params),options))),
+    create: async (params,options) => responseOf(await counted(params, p => gemini().chat.completions.create(bodyOf(p),options))),
     stream: (params,options): ResponseStream => {
       const listeners: ((event: {item:OpenAI.Responses.ResponseOutputItem})=>void)[] = [];
       const textListeners: ((event: {delta:string;itemId:string})=>void)[] = [];
