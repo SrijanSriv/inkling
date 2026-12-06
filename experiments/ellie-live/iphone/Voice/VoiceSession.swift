@@ -866,7 +866,8 @@ final class VoiceSession: ObservableObject {
                 self.pendingText = ""
                 self.captions.append(Caption(fromEllie: true, text: detail.map { "\(message)\n\($0)" } ?? message, failed: true))
                 self.haptic(.heavy)
-                self.openerSaid = nil  // a failure cuts the hum off
+                // The hum or waiting phrase finishes first, as before an answer: cut off by the rate limit message
+                // it sounded broken (srijan, 2026-12-06). openerSaid stays set, so startSpeaking queues after it.
                 self.say(message)  // the real failure, in Kokoro's exact words, never LFM's paraphrase
             }
         }
