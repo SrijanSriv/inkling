@@ -40,6 +40,15 @@ export const config = {
   liveModel: process.env.INKLING_LIVE_MODEL || undefined,
   /** Voice-app turns only: send a second identical model request when the first is silent this long (0 = never). */
   liveHedgeMs: Number(process.env.INKLING_LIVE_HEDGE_MS ?? 0),
+  /** Voice-app direct turns only: a second provider (any server speaking OpenAI's Responses API, such as Groq's
+   * https://api.groq.com/openai/v1) for when the main one rate-limits, fails or is slow. Off unless URL and model are
+   * set; the key is INKLING_LIVE_FALLBACK_API_KEY. */
+  liveFallbackUrl: process.env.INKLING_LIVE_FALLBACK_URL || undefined,
+  liveFallbackModel: process.env.INKLING_LIVE_FALLBACK_MODEL || undefined,
+  /** Also start the fallback when the main provider has sent nothing for this long (0 = only after a failure). */
+  liveFallbackAfterMs: Number(process.env.INKLING_LIVE_FALLBACK_AFTER_MS ?? 2500),
+  /** Reasoning effort for the fallback model, if it reasons (gpt-oss: "low" keeps first words fast); unset = its default. */
+  liveFallbackEffort: (process.env.INKLING_LIVE_FALLBACK_EFFORT || undefined) as "low" | "medium" | "high" | undefined,
   whisperSecret: process.env.INKLING_WHISPER_SECRET || undefined,
   micSource: process.env.INKLING_MIC_SOURCE || undefined,
   micWarmInput: process.env.INKLING_MIC_WARM_INPUT === "true",

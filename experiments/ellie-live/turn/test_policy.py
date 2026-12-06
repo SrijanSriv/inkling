@@ -1,7 +1,7 @@
 import random
 
 from fillers import FillerPicker
-from policy import starts_with_stop, Phase, Rules, TurnPolicy, hanging
+from policy import starts_with_stop, Phase, PauseHistory, Rules, TurnPolicy, hanging
 
 
 def drive(policy, frames):
@@ -85,3 +85,44 @@ def test_stop_words_start_a_barge_in():
         assert starts_with_stop(t), t
     for t in ["know what", "not now", "I said no", "", "one", "hold"]:
         assert not starts_with_stop(t), t
+
+
+def test_an_early_sure_score_still_ends_the_turn_when_later_checks_dip():
+    # Real calls: 0.99 at the first check (~200 ms), below 0.85 by the next, and the turn waited the whole ceiling.
+    frames = [(True, None, "")] * 5 + [(False, 0.99, "what is the capital of spain")] * 8 + [(False, 0.5, "what is the capital of spain")] * 60
+    hard = [e for e in drive(TurnPolicy(), frames) if e.phase is Phase.HARD_END][0]
+    assert hard.reason.startswith("smart turn 0.99") and 400 <= hard.silence_ms < 600
+
+
+def test_ceiling_shrinks_with_smart_turn_confidence_on_a_finished_sentence():
+    ev = drive(TurnPolicy(), [(True, None, "")] * 5 + [(False, 0.6, "tell me about madrid")] * 60)
+    hard = [e for e in ev if e.phase is Phase.HARD_END][0]
+    assert hard.reason == "silence ceiling 1180 ms" and 1180 <= hard.silence_ms < 1212
+
+
+def test_unsure_smart_turn_keeps_most_of_the_ceiling():
+    ev = drive(TurnPolicy(), [(True, None, "")] * 5 + [(False, 0.05, "tell me about madrid")] * 60)
+    hard = [e for e in ev if e.phase is Phase.HARD_END][0]
+    assert hard.reason == "silence ceiling 1565 ms"
+
+
+def test_a_person_who_pauses_long_keeps_a_longer_floor():
+    h = PauseHistory()
+    for _ in range(10):
+        h.resumed(1200)
+    assert h.floor(Rules()) == 1400
+    ev = drive(TurnPolicy(floor_ms=h.floor(Rules())), [(True, None, "")] * 5 + [(False, 0.6, "tell me about madrid")] * 60)
+    hard = [e for e in ev if e.phase is Phase.HARD_END][0]
+    assert 1400 <= hard.silence_ms < 1432
+
+
+def test_few_pauses_keep_the_default_floor_and_short_ones_are_ignored():
+    h = PauseHistory()
+    for ms in (2000,) * 7 + (100,) * 20:
+        h.resumed(ms)
+    assert h.floor(Rules()) == 900
+
+
+def test_resuming_reports_how_long_the_pause_was():
+    ev = drive(TurnPolicy(), [(True, None, "")] * 5 + [(False, 0.1, "so")] * 15 + [(True, None, "")])
+    assert ev[-1].phase is Phase.LISTENING and ev[-1].silence_ms == 15 * 32

@@ -60,6 +60,22 @@ struct Rules: Codable {
     /// Background voices keep the voice detector on: when the person's words stop changing for this long the turn
     /// ends anyway. An unchanged sentence ending on a hanging word waits the silence ceiling on top.
     var staleMs = 1500
+    /// The silence ceiling shrinks for a finished-looking sentence as Smart Turn grows surer: ceilingMs minus this many
+    /// ms times the best score of the pause, never below ceilingFloorMs. Sentences ending on a hanging word keep ceilingMs.
+    var ceilingSlopeMs = 700, ceilingFloorMs = 900
+}
+
+/// How long this person pauses mid-turn and then carries on, so the ceiling never cuts their usual pauses short.
+/// Learnt from the pauses after which they spoke again; until there are 8 of them, the floor is the rules' own.
+struct PauseHistory {
+    private(set) var pauses: [Int] = []
+    mutating func resumed(after ms: Int) { if ms >= 300 { pauses.append(ms); if pauses.count > 50 { pauses.removeFirst() } } }
+    /// The rules' floor, or this person's 90th-percentile pause plus 200 ms when that is longer.
+    func floor(_ rules: Rules) -> Int {
+        guard pauses.count >= 8 else { return rules.ceilingFloorMs }
+        let sorted = pauses.sorted()
+        return max(rules.ceilingFloorMs, sorted[min(sorted.count - 1, sorted.count * 9 / 10)] + 200)
+    }
 }
 
 struct TurnEvent { let phase: Phase; let silenceMs: Int; let reason: String }
@@ -69,8 +85,20 @@ struct TurnPolicy {
     private(set) var phase = Phase.listening
     private var heard = false, silence = 0, nextCheck: Int
     private var lastText = "", stale = 0
+    /// Smart Turn's best score in this pause. Its first check (about 200 ms of silence) matches how it was trained;
+    /// later checks see longer silence than it learnt on, and in real calls a 0.99 there often fell below 0.85 by the
+    /// next check, leaving finished sentences to wait the whole ceiling.
+    private var pauseBest: Float = 0
+    /// The shortest the ceiling may be for this person (PauseHistory.floor).
+    let floorMs: Int
 
-    init(_ rules: Rules) { self.rules = rules; nextCheck = rules.checkAfterMs }
+    init(_ rules: Rules, floorMs: Int? = nil) { self.rules = rules; nextCheck = rules.checkAfterMs; self.floorMs = floorMs ?? rules.ceilingFloorMs }
+
+    /// The silence ceiling now: shorter for a finished-looking sentence the surer Smart Turn has been in this pause.
+    func ceiling(_ transcript: String?) -> Int {
+        if hanging(transcript) || pauseBest <= 0 { return rules.ceilingMs }
+        return max(floorMs, min(rules.ceilingMs, rules.ceilingMs - Int(Float(rules.ceilingSlopeMs) * pauseBest)))
+    }
 
     var wantsCheck: Bool { (phase == .paused || phase == .softEnd) && silence >= nextCheck }
 
@@ -88,28 +116,34 @@ struct TurnPolicy {
         }
         if speech {
             heard = true
-            silence = 0
             nextCheck = r.checkAfterMs
+            let paused = silence
+            silence = 0
+            pauseBest = 0
             if phase != .listening {
                 let cancelled = phase == .softEnd
                 phase = .listening
-                return TurnEvent(phase: .listening, silenceMs: 0, reason: cancelled ? "resumed, soft-end work cancelled" : "resumed")
+                // silenceMs: how long the pause was, for PauseHistory.
+                return TurnEvent(phase: .listening, silenceMs: paused, reason: cancelled ? "resumed, soft-end work cancelled" : "resumed")
             }
             return nil
         }
         if !heard { return nil }
         silence += ms
-        if silence >= r.ceilingMs {
+        let limit = ceiling(transcript)
+        if silence >= limit {
             phase = .hardEnd
-            return TurnEvent(phase: .hardEnd, silenceMs: silence, reason: "silence ceiling")
+            return TurnEvent(phase: .hardEnd, silenceMs: silence, reason: limit < r.ceilingMs ? "silence ceiling \(limit) ms" : "silence ceiling")
         }
         if let p = prob {
             nextCheck += r.recheckEveryMs
+            pauseBest = max(pauseBest, p)
+            let best = pauseBest
             let open = hanging(transcript)
-            let weak = open && weaklyHanging(transcript) && p >= r.weakProb && silence >= r.weakMinSilenceMs
-            if weak || (p >= r.hardProb && !open && silence >= r.hardMinSilenceMs) {
+            let weak = open && weaklyHanging(transcript) && best >= r.weakProb && silence >= r.weakMinSilenceMs
+            if weak || (best >= r.hardProb && !open && silence >= r.hardMinSilenceMs) {
                 phase = .hardEnd
-                return TurnEvent(phase: .hardEnd, silenceMs: silence, reason: String(format: "smart turn %.2f", p))
+                return TurnEvent(phase: .hardEnd, silenceMs: silence, reason: String(format: "smart turn %.2f", best) + (best > p ? String(format: " (now %.2f)", p) : ""))
             }
             if p >= r.softProb && phase != .softEnd {
                 phase = .softEnd
