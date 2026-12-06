@@ -929,7 +929,7 @@ function groupWords(chat: Chat, said: string): string {
 
 /** Replies that say an action is happening or happened ("sending it now", "I've posted it", "done, sent"). */
 const CLAIMS_ACTION =
-  /\b(sending|posting|forwarding|resending|sharing|uploading|booking|ordering|adding|saving|setting up)\b[^.!?\n]{0,25}\b(now|it|that|this|them|for you)\b|\b(i'?ve|i have|i just|just)\s+(sent|posted|forwarded|resent|shared|uploaded|booked|ordered|added|saved|set)\b|^\s*(sent|posted|forwarded|resent|done)\b|\b(?:save|set|add|clear|update|delete|cancel)\s+kar\s+(?:diya|di|liya|li)\b|\b(?:bhej|laga|chala|hata)\s+(?:diya|di|diye)\b/i;
+  /\b(sending|posting|forwarding|resending|sharing|uploading|booking|ordering|adding|saving|setting up)\b[^.!?\n]{0,25}\b(now|it|that|this|them|for you)\b|\b(i'?ve|i have|i just|just)\s+(sent|posted|forwarded|resent|shared|uploaded|booked|ordered|added|saved|set|updated|changed|moved|cancell?ed|removed|deleted|rescheduled|scheduled)\b|^\s*(sent|posted|forwarded|resent|done)\b|\b(?:save|set|add|clear|update|delete|cancel)\s+kar\s+(?:diya|di|liya|li)\b|\b(?:bhej|laga|chala|hata)\s+(?:diya|di|diye)\b/i;
 
 /** A message that's only a yes, nothing else: code confirms the waiting draft itself. */
 const PLAIN_YES = /^\s*(yes|yess+|yeah|yep|yup|ya|y|sure|ok|okay|go( ahead)?|do it|send( it)?|deploy( it)?|please do|yes please|👍|✅)[\s.!]*$/i;
