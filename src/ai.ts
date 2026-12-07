@@ -99,6 +99,21 @@ export function responses(): Responses {
   };
 }
 
+let localClient: OpenAI | undefined;
+export const localOn = () => Boolean(config.liveLocalUrl && config.liveLocalModel);
+/**
+ * A voice turn's conversation-only step on the local model (INKLING_LIVE_LOCAL_*), with `main` as its backup, started
+ * when the local one fails or has sent nothing after INKLING_LIVE_LOCAL_AFTER_MS. The local server gets a plain
+ * request: no tools (this step has none) and no provider extras. `won` hears which answered (0 local, 1 main).
+ */
+export function localFirst(params: ResponseParams, main: (signal: AbortSignal) => ResponseStream, signal?: AbortSignal, won?: (i: number) => void): ResponseStream {
+  localClient ??= new OpenAI({ baseURL: config.liveLocalUrl, apiKey: process.env.INKLING_LIVE_LOCAL_API_KEY || "none", maxRetries: 0, timeout: 60_000 });
+  const local = (s: AbortSignal) => plainStream(localClient!, {
+    model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: params.max_output_tokens,
+  }, { signal: s });
+  return hedgedStream(local, config.liveLocalAfterMs, signal, { second: main, retryOn: () => true, won });
+}
+
 /**
  * A second identical request when the first has sent nothing after `hedgeMs`; whichever sends something first
  * wins and the other is cancelled. Hosted models have long tails (3.1 Flash-Lite: 0.7 to 3.6 s to first words on the

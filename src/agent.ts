@@ -9,7 +9,7 @@ import { configureLinkWorkflow, linkWorkflowTools } from "./link-workflow.js";
 import { rawMusicReply, missingMusicDetails } from "./music-replies.js";
 import { codingEnabled, codingQuestions, codingTools, controlCoding } from "./coding.js";
 import OpenAI from "openai";
-import { hedgedStream, media, responses, tuned, type ResponseStream } from "./ai.js";
+import { hedgedStream, localFirst, localOn, media, responses, tuned, type ResponseStream } from "./ai.js";
 import { liveDelta, liveDraft, liveFirstToken, liveSignal, liveStatus, liveStep, withoutFillers } from "./live-turns.js";
 import { createHash } from "node:crypto";
 import { endTurn, generation, startTurn, tool as trackTool, track, type Turn } from "./analytics.js";
@@ -45,7 +45,7 @@ import { toWallTime } from "./time.js";
 import { cleanToolReply, contentWasDelivered, isHoldingReply, stripToolStatusNotes, toolFailed, toolReplyFallback, unsupportedActionClaim, type ToolResult } from "./tool-replies.js";
 import { callingAvailable, callingOwner, callingTools, requestCall, callSpeechChoice } from "./calling-client.js";
 import { callPlan } from "./calling-types.js";
-import { voiceHistory, voiceHistoryText, voiceInstructions, voiceTools, voiceReply, voiceTask, VOICE_MORE_TOOLS, VOICE_DRAFT_RULE, VOICE_COVERAGE_RULE } from "./voice-context.js";
+import { voiceHistory, voiceHistoryText, voiceInstructions, voiceTools, voiceReply, voiceTask, LOCAL_UNSURE, localFits, VOICE_MORE_TOOLS, VOICE_DRAFT_RULE, VOICE_COVERAGE_RULE } from "./voice-context.js";
 import type { VoicePreparation } from "./speech-preparation.js";
 import { phoneToolAllowed } from "./calling-policy.js";
 
@@ -1017,7 +1017,10 @@ export function draftVoiceTurn(chat: Chat, text: string, signal: AbortSignal): {
   const prior = conversationInput(chat.id, true);
   const message: Incoming = { text, images: [], at: new Date(), source: "microphone", voiceApp: true };
   const input: Input[] = [...prior, { role: "user", content: [{ type: "input_text", text: stamped(message, chat.user, false) }] }];
-  const response = responses().stream(stepParams(model, instructions, input, chat.id, true), { signal }).finalResponse();
+  const params = stepParams(model, instructions, input, chat.id, true);
+  const response = (localOn() && localFits(text)
+    ? localFirst(params, s => responses().stream(params, { signal: s }), signal)
+    : responses().stream(params, { signal })).finalResponse();
   response.catch(() => {});
   return { key: draftKey(model, instructions, prior, text), response };
 }
@@ -1036,7 +1039,7 @@ export function recordVoiceTurn(chat: Chat, text: string, reply: string): void {
  * The first piece may be a clause: five or more words up to a comma, so the phone's voice starts before a long first
  * sentence ends (the quality report's "start Kokoro on the first clause"). It passes the same checks.
  */
-function sentenceStream(said: string, send: (sentence: string) => void): (delta: string) => void {
+function sentenceStream(said: string, send: (sentence: string) => void, local = false): (delta: string) => void {
   let text = "", sent = 0, stopped = false;
   return delta => {
     if (stopped) return;
@@ -1046,7 +1049,8 @@ function sentenceStream(said: string, send: (sentence: string) => void): (delta:
       ?? (sent === 0 ? /^(?:\S+\s+){4,}?\S+,(?=\s)/.exec(text)?.[0].length : undefined);
     if (!end) return;
     const upTo = text.slice(0, sent + end);
-    if (voiceReply(upTo)?.kind !== "reply" || CLAIMS_ACTION.test(upTo) || isHoldingReply(upTo) || unsupportedActionClaim(upTo, [], said)) {
+    if (voiceReply(upTo)?.kind !== "reply" || CLAIMS_ACTION.test(upTo) || isHoldingReply(upTo) || unsupportedActionClaim(upTo, [], said)
+      || local && LOCAL_UNSURE.test(upTo)) {
       stopped = true;
       return;
     }
@@ -1275,12 +1279,17 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       const signal = racing ? (outer ? AbortSignal.any([outer, lost.signal]) : lost.signal) : outer;
       if (step === 0 && draft) log.info({ matched: draftMatches, reused: !!reused, waitedMs: Date.now() - modelStarted }, "voice draft");
       const requestTools = finishWithoutTools || voiceDraft ? [] : tools;
-      const request = (signal?: AbortSignal) => responses().stream({
+      const stepRequest = {
         ...stepParams(model, system + (microphoneIncomplete ? VOICE_COVERAGE_RULE : voiceDraft ? VOICE_DRAFT_RULE : "") + (finishWithoutTools ? "\nFinish with the actual results already returned this turn. No tools are available in this final-answer step. Don't promise a later answer or include internal tool notes." : ""), input, chat.id, microphoneTurn),
         ...(microphoneTurn && !requestTools.length ? {} : { tools: requestTools }),
-      }, signal ? { signal } : undefined);
+      };
+      const request = (signal?: AbortSignal) => responses().stream(stepRequest, signal ? { signal } : undefined);
+      // The conversation-only step of a voice-app turn goes to the local model when one is set (INKLING_LIVE_LOCAL_*),
+      // unless the words are about something only a tool can do; tool steps always use the main provider.
+      const local = voiceAppTurn && voiceDraft && !microphoneIncomplete && localOn() && localFits(messages);
       // Voice-app turns wait on the model's slow tail, so a silent first request gets a twin (INKLING_LIVE_HEDGE_MS).
       const stream = reused ? { on: () => {}, finalResponse: async () => reused } as ResponseStream
+        : local ? localFirst(stepRequest, s => request(s), signal)
         : voiceAppTurn && config.liveHedgeMs > 0
         ? hedgedStream(request, config.liveHedgeMs, signal)
         : request(signal);
@@ -1290,7 +1299,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       if (voiceAppTurn && !reused && !racing && (step === 0 && voiceDraft || step > 0 && usedTools)) {
         // The phone speaks finished sentences of this step as they arrive (Ellie Live).
         let itemId: string | undefined;
-        const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence));
+        const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence), step === 0 && localOn());
         stream.onText?.(event => { if ((itemId ??= event.itemId) === event.itemId) { liveFirstToken(batch.at(-1)?.requestId); feed(event.delta); } });
       }
       // Streaming shows the moment a search or tool starts, so the acknowledgement lands within a second or two.
@@ -1320,19 +1329,21 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
         own.catch(() => {});
         return Promise.race([own, racing.then(r => { draftWon = true; lost.abort(); return r; })]);
       });
-      if (microphoneTurn) log.info({ step, provider:config.provider, model, modelMs: Date.now()-modelStarted,
+      // Drafts and hedged requests may come from either provider: the answer names its own model.
+      const localWon = localOn() && response.model === config.liveLocalModel;
+      if (microphoneTurn) log.info({ step, provider: localWon ? "local" : config.provider, model: response.model || model, modelMs: Date.now()-modelStarted,
         mode: microphoneIncomplete ? "coverage" : finishWithoutTools ? "final" : voiceDraft ? "conversation" : "tools",
         toolDefinitions: finishWithoutTools || voiceDraft ? 0 : tools.length,
         inputTokens: response.usage?.input_tokens, cachedTokens: response.usage?.input_tokens_details?.cached_tokens,
         outputTokens: response.usage?.output_tokens, reasoningTokens: response.usage?.output_tokens_details?.reasoning_tokens,
       }, "microphone model completed");
-      if (voiceAppTurn) liveStep(batch.at(-1)?.requestId, `${voiceDraft ? "conversation" : finishWithoutTools ? "final" : "tools"}${reused ? " (draft)" : draftWon ? " (draft won the race)" : racing ? " (own request won the race)" : ""} ${Date.now() - modelStarted}ms`);
+      if (voiceAppTurn) liveStep(batch.at(-1)?.requestId, `${voiceDraft ? "conversation" : finishWithoutTools ? "final" : "tools"}${localWon ? " (local)" : local ? " (local, main answered)" : ""}${reused ? " (draft)" : draftWon ? " (draft won the race)" : racing ? " (own request won the race)" : ""} ${Date.now() - modelStarted}ms`);
 
       input.push(...response.output.map(asInput));
       if (voiceDraft) {
         voiceDraft = false;
         const draft = voiceReply(response.output_text);
-        if (draft?.kind === "reply" && !CLAIMS_ACTION.test(draft.reply) && !isHoldingReply(draft.reply)
+        if (draft?.kind === "reply" && !CLAIMS_ACTION.test(draft.reply) && !isHoldingReply(draft.reply) && !(localOn() && LOCAL_UNSURE.test(draft.reply))
           && !response.output.some(o=>o.type === "function_call" || o.type === "web_search_call")) {
           response = { ...response, output_text: draft.reply };
         } else {

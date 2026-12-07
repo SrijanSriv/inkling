@@ -15,6 +15,19 @@ export function voiceReply(raw: string): { kind: "reply" | "tools"; reply: strin
   return { kind: "reply", reply: text };
 }
 
+/**
+ * Words about things only tools can do. With a local model on the conversation step, a turn that mentions them goes
+ * to the main provider, and a local reply that mentions them is dropped for the tool step: in the all-local eval
+ * (2026-12-07) Qwen3.5 4B said "I've got it added to your reminders" with no tool called, which CLAIMS_ACTION misses.
+ */
+export const LOCAL_UNSURE = /\b(?:remind\w*|reminders?|alarms?|timers?|lists?|calendar|schedul\w*|meeting|appointment|book\w*|order\w*|send\w*|sent|e-?mail\w*|messag\w*|whatsapp|cancel\w*|delet\w*|remov\w*|add(?:ed|ing)?|set|saved?|note(?:d|s)?|buy|bought|shopping|call(?:ing)? (?:him|her|them|my|mum|mom|dad)|play\w*|queue\w*|weather|news|search\w*|look(?:ed|ing)? (?:it |that )?up)\b/i;
+
+/** Sums: the 4B model without thinking said "about two thousand five hundred" for 350 a day for a week. */
+const LOCAL_MATH = /\b(?:how (?:much|many)|times|plus|minus|divided|multipl\w*|percent|per ?cent|average|total|sum|add up|convert\w*)\b|\d\s*[-+*\/x×%]\s*\d/i;
+
+/** Whether the local model may answer the person's words on the conversation step. */
+export const localFits = (words: string) => !LOCAL_UNSURE.test(words) && !LOCAL_MATH.test(words);
+
 /** A speed hint only: unrecognised requests can still route to tools through the model. Never an access check. */
 export function voiceTask(text: string): boolean {
   const names = [config.name, ...config.aliases].filter(Boolean).map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));

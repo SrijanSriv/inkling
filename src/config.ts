@@ -49,6 +49,13 @@ export const config = {
   liveFallbackModel: process.env.INKLING_LIVE_FALLBACK_MODEL || undefined,
   /** Also start the fallback when the main provider has sent nothing for this long (0 = only after a failure). */
   liveFallbackAfterMs: Number(process.env.INKLING_LIVE_FALLBACK_AFTER_MS ?? 2500),
+  /** Voice-app turns only: a model on your own machine (any server speaking OpenAI's Responses API, such as llama.cpp's
+   * llama-server) for the conversation-only first step, which has no tools. Tool steps stay on the main provider, which
+   * also answers when the local one fails or has sent nothing for INKLING_LIVE_LOCAL_AFTER_MS. Off unless URL and model
+   * are set; the key is INKLING_LIVE_LOCAL_API_KEY. */
+  liveLocalUrl: process.env.INKLING_LIVE_LOCAL_URL || undefined,
+  liveLocalModel: process.env.INKLING_LIVE_LOCAL_MODEL || undefined,
+  liveLocalAfterMs: Number(process.env.INKLING_LIVE_LOCAL_AFTER_MS ?? 2500),
   /** Speculative voice drafts stop once this many Gemini requests went out in the last minute (free keys allow 15). */
   /** Voice-app turns still running after this long get a spoken holding line; the answer still goes to WhatsApp (0 = off). */
   liveHoldMs: Number(process.env.INKLING_LIVE_HOLD_MS ?? 10_000),
