@@ -10,7 +10,7 @@ import { readSealedJson, writeSealedJson } from "./vault.js";
 export type Turn = { role: "user" | "assistant"; content: string; sourceIds?: string[] };
 
 const MAX_TURNS = 60;
-const TRIM_TO = 40; // trim in chunks so the cached prompt prefix stays stable between trims
+export const TRIM_TO = 40; // trim in chunks so the cached prompt prefix stays stable between trims
 
 function userDir(userId: string): string {
   // Group chats get their own space under data/groups/, separate from everyone's private data.

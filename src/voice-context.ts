@@ -1,6 +1,6 @@
 import type OpenAI from "openai";
 import { config, type User } from "./config.js";
-import type { Turn } from "./store.js";
+import { TRIM_TO, type Turn } from "./store.js";
 
 const COMMON = new Set(["remember", "forget", "recall", "set_reminder", "list_reminders", "cancel_reminder", "list_add", "list_show", "list_update", "music_control", "open_link", "recommend"]);
 export const VOICE_MORE_TOOLS = "voice_more_tools";
@@ -59,9 +59,14 @@ export function voiceTools(available: OpenAI.Responses.Tool[]): OpenAI.Responses
   return common.length < available.length ? [...common, moreTools] : common;
 }
 
-/** Prompt window only: full history stays encrypted and recall can search it. Keep complete user/assistant turns. */
+/** Prompt window only: full history stays encrypted and recall can search it. Keep complete user/assistant turns.
+ * The window's start stays put between moves, so most turns only add to the end of the prompt and the provider's
+ * prompt cache keeps the rest. Moving it by one turn changed the start every turn: the local model re-read all of the
+ * history each time (over 4 s in 6,000-token prompts, 2026-12-08), against 0.75 s when it only adds. Once history
+ * reaches TRIM_TO entries the start waits for the store's next trim (12 to 32 entries); before that it moves 16 at a time. */
 export function voiceHistory(history: Turn[]): Turn[] {
-  const recent = history.slice(-12);
+  const n = history.length;
+  const recent = history.slice(n <= 12 ? 0 : n >= TRIM_TO ? TRIM_TO - 12 : n - 12 - ((n - 12) % 16));
   while (recent.length && recent[0].role !== "user") recent.shift();
   // Every character is read before the first word comes back: a pasted article in one turn can't grow every reply.
   return recent.map((t) => t.content.length > VOICE_TURN_CHARS ? { ...t, content: t.content.slice(0, VOICE_TURN_CHARS) + " (cut)" } : t);
