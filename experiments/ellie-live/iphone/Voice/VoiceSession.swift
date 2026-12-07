@@ -494,6 +494,10 @@ final class VoiceSession: ObservableObject {
             var pausedVoiceAt = Date(), pausedVoiced = 0
             // Turns in a row with clear speech and no words: the recognizer has gone deaf.
             var deafTurns = 0
+            // Audio while she thinks, and when she started speaking. If the person was still talking when she began,
+            // a barge-in keeps those words: in the 2026-12-07 call "can tell me about" was said in the second before
+            // she spoke, and the reset at her first word turned the turn into "some entrust sang person from".
+            var sinceEnd: [Float] = [], speakStart = Date(), talkingAtStart = false
             for await samples in input {
                 guard let self else { return }
                 pending += samples
@@ -512,7 +516,10 @@ final class VoiceSession: ObservableObject {
                     if self.phase == .speaking {
                         if tentative == nil { echoLogged = false }
                         if !wasSpeaking {
-                            // Words heard while she was thinking (a filler's echo, the room) don't carry over.
+                            speakStart = Date()
+                            talkingAtStart = speakStart.timeIntervalSince(self.lastVoiced) < 0.5
+                            // Words heard while she was thinking (a filler's echo, the room) don't carry over, unless a
+                            // barge-in soon shows the person was still talking (below).
                             policy = TurnPolicy(rules, floorMs: pauses.floor(rules))
                             await asr.reset()
                             text = ""
@@ -586,8 +593,10 @@ final class VoiceSession: ObservableObject {
                             policy = TurnPolicy(rules, floorMs: pauses.floor(rules))
                             await asr.reset()
                             text = ""
-                            ring = tail
-                            chunk = tail
+                            let carry = talkingAtStart && Date().timeIntervalSince(speakStart) < 1.5 ? Array(sinceEnd.suffix(2 * 16000)) : []
+                            if !carry.isEmpty { Diag.log("barge-in keeps \(carry.count * 1000 / 16000) ms said before she spoke") }
+                            ring = carry + tail
+                            chunk = carry + tail
                             tail.removeAll(keepingCapacity: true)
                             overRun = 0
                         }
@@ -604,6 +613,7 @@ final class VoiceSession: ObservableObject {
                     ring += audio
                     if ring.count > 2 * SmartTurn.samples { ring.removeFirst(ring.count - SmartTurn.samples) }
                     chunk += audio
+                    if self.phase == .thinking { sinceEnd += audio; if sinceEnd.count > 4 * 16000 { sinceEnd.removeFirst(sinceEnd.count - 4 * 16000) } }
                     if chunk.count >= 2560 {
                         await asr.process(chunk)
                         chunk.removeAll(keepingCapacity: true)
@@ -689,6 +699,7 @@ final class VoiceSession: ObservableObject {
                         await asr.reset()
                         text = ""
                         ring.removeAll(keepingCapacity: true)
+                        sinceEnd.removeAll(keepingCapacity: true)
                     }
                 }
             }

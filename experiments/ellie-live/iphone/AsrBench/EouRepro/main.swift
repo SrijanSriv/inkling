@@ -28,6 +28,7 @@ func room(_ s: Double) -> [Float] { (0..<Int(s * 16000)).map { _ in Float.random
 
 // rearm: when speech resumed after a pause of 300 ms or more and 0.8 s of voice has brought no new words, the
 // recognizer is stuck after a raw <EOU>: re-arm it (replays the audio since the EOU), once per resume.
+let rearmFrames = Int(ProcessInfo.processInfo.environment["REARM_FRAMES"] ?? "") ?? 25
 func run(_ asr: StreamingEouAsrManager, _ x: [Float], rearm: Bool) async throws -> (String, Int) {
     await asr.reset()
     var i = 0, rearms = 0, quiet = 0, voiced = false, sinceResume = -1, textAtResume = ""
@@ -45,7 +46,7 @@ func run(_ asr: StreamingEouAsrManager, _ x: [Float], rearm: Bool) async throws 
             } else { quiet += 1 }
         }
         _ = try await asr.process(audioBuffer: pcm(c))
-        if rearm, sinceResume >= 25 {
+        if rearm, sinceResume >= rearmFrames {
             if await asr.getPartialTranscript() == textAtResume { try await asr.rearm(keepTranscript: true); rearms += 1 }
             sinceResume = -1
         }

@@ -48,8 +48,9 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
     }
     // A pause mid-sentence can leave Parakeet deaf for the rest of the turn: a raw <EOU> in the pause that is never
     // confirmed leaves encoder caches that decode nothing (a 7.5 s turn with three pauses gave 0 words, 2026-12-07).
-    // When speech resumes after 300 ms of quiet and 0.8 s of voice brings no new words, rearm() rebuilds the state
-    // and replays the audio since the <EOU>. Once per resume, so a working recognizer is never touched.
+    // When speech resumes after 300 ms of quiet and 1.3 s of voice brings no new words, rearm() rebuilds the state
+    // and replays the audio since the <EOU>. At 0.8 s it fired while words were only late, and lost the turn's last word
+    // ("peru", 2026-12-07 call); 1.3 s still recovers the stuck turns. Once per resume, so a working recognizer is never touched.
     private var quiet = 0, voiced = false, sinceResume = -1, textAtResume = ""
 
     func process(_ samples: [Float]) async {
@@ -72,10 +73,10 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
             await asr.reset()
             return
         }
-        if sinceResume >= 25 {
+        if sinceResume >= 40 {
             sinceResume = -1
             guard await asr.getPartialTranscript() == textAtResume else { return }
-            do { try await asr.rearm(keepTranscript: true); Diag.log("asr parakeet: no new words 0.8 s after a pause; re-armed") }
+            do { try await asr.rearm(keepTranscript: true); Diag.log("asr parakeet: no new words 1.3 s after a pause; re-armed") }
             catch { Diag.log("asr parakeet: rearm failed: \(error)") }
         }
     }
