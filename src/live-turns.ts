@@ -9,7 +9,8 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
 import { geminiLoad } from "./gemini.js";
-import { responses, backgroundTuned, hedgedStream, plainStream, type ResponseParams, type ResponseStream } from "./ai.js";
+import { responses, backgroundTuned, hedgedStream, plainStream, localFirst, localOn, type ResponseParams, type ResponseStream } from "./ai.js";
+import { localFits } from "./voice-context.js";
 import { log } from "./log.js";
 import { appendFile } from "node:fs/promises";
 import path from "node:path";
@@ -54,7 +55,10 @@ export async function directReply(text: string, history: Line[], signal: AbortSi
   }
   const main = (s: AbortSignal) => responses().stream(params, { signal: s });
   info.provider = "main";
-  const stream = !fallbackOn()
+  // Direct turns have no tools, so the local model (INKLING_LIVE_LOCAL_*) takes them first, except sums.
+  const stream = localOn() && localFits(text)
+    ? (info.provider = "local", localFirst(params, main, signal, i => { info.provider = i ? "main (local slow)" : "local"; }))
+    : !fallbackOn()
     ? config.liveHedgeMs > 0 ? hedgedStream(main, config.liveHedgeMs, signal) : main(signal)
     : Date.now() < mainCoolUntil
       ? (info.provider = "fallback (main cooling down)", fallbackStream(params, signal))
