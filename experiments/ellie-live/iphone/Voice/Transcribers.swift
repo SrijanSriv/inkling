@@ -36,12 +36,47 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
     /// Errors were dropped silently before; in the 17:54 call Parakeet then heard nothing for the rest of the call.
     /// Now a failure is logged and the recognizer starts fresh.
     private var failures = 0
+    /// The turn's own audio (at most 30 s), for the backup recognizer when Parakeet heard no words.
+    private var heard: [Float] = []
+    /// Apple's recognizer, set once it is ready (iOS 26). Parakeet returns nothing for short greetings ("Hi. Hi.",
+    /// "Hi, Ellie, what's up?" in the 2026-12-07 calls) that Apple's hears.
+    private let lock = NSLock()
+    private var _backup: Transcriber?
+    var backup: Transcriber? {
+        get { lock.withLock { _backup } }
+        set { lock.withLock { _backup = newValue } }
+    }
+    // A pause mid-sentence can leave Parakeet deaf for the rest of the turn: a raw <EOU> in the pause that is never
+    // confirmed leaves encoder caches that decode nothing (a 7.5 s turn with three pauses gave 0 words, 2026-12-07).
+    // When speech resumes after 300 ms of quiet and 0.8 s of voice brings no new words, rearm() rebuilds the state
+    // and replays the audio since the <EOU>. Once per resume, so a working recognizer is never touched.
+    private var quiet = 0, voiced = false, sinceResume = -1, textAtResume = ""
+
     func process(_ samples: [Float]) async {
-        do { _ = try await asr.process(audioBuffer: pcm16k(gained(samples))); failures = 0 }
+        heard += samples
+        if heard.count > 30 * 16000 { heard.removeFirst(heard.count - 30 * 16000) }
+        let g = gained(samples)
+        for j in stride(from: 0, to: g.count, by: 512) {
+            let f = g[j..<min(j + 512, g.count)]
+            let rms = (f.reduce(0) { $0 + $1 * $1 } / Float(f.count)).squareRoot()
+            if rms > 0.02 {
+                if voiced, quiet >= 10 { sinceResume = 0; textAtResume = await asr.getPartialTranscript() }
+                if sinceResume >= 0 { sinceResume += 1 }
+                voiced = true; quiet = 0
+            } else { quiet += 1 }
+        }
+        do { _ = try await asr.process(audioBuffer: pcm16k(g)); failures = 0 }
         catch {
             failures += 1
             if failures == 1 || failures % 20 == 0 { Diag.log("asr parakeet: process failed (\(failures)): \(error)") }
             await asr.reset()
+            return
+        }
+        if sinceResume >= 25 {
+            sinceResume = -1
+            guard await asr.getPartialTranscript() == textAtResume else { return }
+            do { try await asr.rearm(keepTranscript: true); Diag.log("asr parakeet: no new words 0.8 s after a pause; re-armed") }
+            catch { Diag.log("asr parakeet: rearm failed: \(error)") }
         }
     }
 
@@ -61,14 +96,29 @@ final class ParakeetTranscriber: Transcriber, @unchecked Sendable {
         return out
     }
     func partial() async -> String { await asr.getPartialTranscript() }
-    func reset() async { await asr.reset() }
-    func finish(seconds: Double) async -> String { await partial() }
+    func reset() async {
+        await asr.reset()
+        heard.removeAll(keepingCapacity: true)
+        quiet = 0; voiced = false; sinceResume = -1; textAtResume = ""
+    }
+    /// Parakeet's words, or when it heard none, the backup recognizer's words for the same audio.
+    func finish(seconds: Double) async -> String {
+        let words = await partial()
+        guard words.trimmingCharacters(in: .whitespaces).isEmpty, let backup, !heard.isEmpty else { return words }
+        let t = Date()
+        await backup.process(heard)
+        let got = await backup.finish(seconds: seconds)
+        Diag.log("asr parakeet: no words; Apple heard \(got.count) characters in \(Int(Date().timeIntervalSince(t) * 1000)) ms")
+        Task { await backup.reset() }  // a fresh session for the next time, off the turn's path
+        return got
+    }
     /// After a barge-in that was dropped ("mm hmm" while she spoke), Parakeet returned no words for the rest of the
     /// call, though reset() ran and no error was thrown (phone eval, 2026-12-07). A new manager hears again.
     func rebuild() async {
         let fresh = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 1280)
         do { try await fresh.loadModels(); asr = fresh; level = 0.3 }
         catch { Diag.log("asr parakeet: rebuild failed: \(error)") }
+        quiet = 0; voiced = false; sinceResume = -1; textAtResume = ""
     }
 }
 

@@ -168,7 +168,17 @@ final class VoiceModels: ObservableObject {
             } else {
                 let a = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 1280)
                 try await a.loadModels()
-                asr = ParakeetTranscriber(a)
+                let p = ParakeetTranscriber(a)
+                asr = p
+                // Apple's recognizer as a backup for turns Parakeet hears nothing in. Ready in the background, so
+                // listening doesn't wait for it; until then (or before iOS 26) there is no backup.
+                if #available(iOS 26, *), AsrEngine.appleSupported {
+                    Task {
+                        let b = AppleTranscriber(locale: Locale(identifier: "en-US"))
+                        do { try await b.prepare(); p.backup = b; Diag.log("speech recognition: Apple backup ready") }
+                        catch { Diag.log("speech recognition: no Apple backup: \(error.localizedDescription)") }
+                    }
+                }
             }
         } catch { mark("asr", .failed(error.localizedDescription)); throw error }
         asrEngine = engine
@@ -635,11 +645,13 @@ final class VoiceSession: ObservableObject {
                             chunk.removeAll(keepingCapacity: true)
                             text = await asr.partial()
                         }
-                        // Apple's words lag: ask for its final words rather than drop a turn that had speech.
-                        if apple, let began = speechBegan, self.lastVoiced.timeIntervalSince(began) >= 0.4 {
+                        // Apple's words lag: ask for its final words rather than drop a turn that had speech. Parakeet
+                        // with no words asks its backup recognizer for the same audio.
+                        let ownWords = text.split(separator: " ").count
+                        if apple || ownWords == 0, let began = speechBegan, self.lastVoiced.timeIntervalSince(began) >= 0.4 {
                             let waited = Date()
                             let final = await asr.finish(seconds: 2)
-                            Diag.log("asr apple: final \(final.count) characters (partial \(text.count)) after \(Int(Date().timeIntervalSince(waited) * 1000)) ms")
+                            Diag.log("asr \(engine): final \(final.count) characters (partial \(text.count)) after \(Int(Date().timeIntervalSince(waited) * 1000)) ms")
                             if final.count >= text.count { text = final }
                         }
                         let words = [self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")
@@ -649,7 +661,8 @@ final class VoiceSession: ObservableObject {
                         if let b = speechBegan {
                             let n = text.split(separator: " ").count
                             let secs = self.lastVoiced.timeIntervalSince(b)
-                            deafTurns = n == 0 && secs >= 0.8 ? deafTurns + 1 : n > 0 ? 0 : deafTurns
+                            // Counted on the recognizer's own words: a backup's words don't mean it hears again.
+                            deafTurns = ownWords == 0 && secs >= 0.8 ? deafTurns + 1 : ownWords > 0 ? 0 : deafTurns
                             if deafTurns >= 2 {
                                 let t = Date()
                                 await asr.rebuild()
