@@ -108,10 +108,56 @@ export const localOn = () => Boolean(config.liveLocalUrl && config.liveLocalMode
  */
 export function localFirst(params: ResponseParams, main: (signal: AbortSignal) => ResponseStream, signal?: AbortSignal, won?: (i: number) => void): ResponseStream {
   localClient ??= new OpenAI({ baseURL: config.liveLocalUrl, apiKey: process.env.INKLING_LIVE_LOCAL_API_KEY || "none", maxRetries: 0, timeout: 60_000 });
-  const local = (s: AbortSignal) => plainStream(localClient!, {
-    model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: params.max_output_tokens,
-  }, { signal: s });
+  const local = (s: AbortSignal) => {
+    const control = new AbortController();
+    s.addEventListener("abort", () => control.abort(), { once: true });
+    return screened(plainStream(localClient!, {
+      model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: params.max_output_tokens,
+    }, { signal: control.signal }), control);
+  };
   return hedgedStream(local, config.liveLocalAfterMs, signal, { second: main, retryOn: () => true, won });
+}
+
+// Notes to itself instead of an answer: on the phone eval (2026-12-07) Qwen3.5 4B, given the fragment "Any", began
+// "You are Ellie. The user is saying..." and the phone spoke it.
+const NOTES = /^\W*(?:you are \w+\b|the (?:user|person)\b|user\s*:|(?:okay|ok|so|hmm|alright)\W+(?:so\W+)?the (?:user|person)\b|let me (?:think|analy[sz]e)\b|thinking\b|<think|analysis\b|response\s*:|reply\s*:)/i;
+
+/** A local stream that sends nothing until its opening reads as an answer; notes fail it so the main provider answers. */
+function screened(stream: ResponseStream, control: AbortController): ResponseStream {
+  type ItemListener = Parameters<ResponseStream["on"]>[1];
+  type TextEvent = { delta: string; itemId: string };
+  const items: ItemListener[] = [], texts: Array<(e: TextEvent) => void> = [];
+  const heldItems: Parameters<ItemListener>[0][] = [], heldTexts: TextEvent[] = [];
+  let opening = "", open = false, refused = false;
+  const release = () => {
+    open = true;
+    for (const e of heldItems) for (const l of items) l(e);
+    for (const e of heldTexts) for (const l of texts) l(e);
+  };
+  const check = (final: boolean) => {
+    if (open || refused) return;
+    if (NOTES.test(opening)) { refused = true; control.abort(); return; }
+    if (final || opening.length >= 40 || /[.!?]\s/.test(opening)) release();
+  };
+  stream.on("response.output_item.added", e => { if (open) for (const l of items) l(e); else heldItems.push(e); });
+  stream.onText?.(e => {
+    if (open) { for (const l of texts) l(e); return; }
+    heldTexts.push(e);
+    opening += e.delta;
+    check(false);
+  });
+  const done = stream.finalResponse().then(r => {
+    opening ||= r.output_text;
+    check(true);
+    if (refused) throw new Error("local model wrote notes, not an answer");
+    return r;
+  }, err => { throw refused ? new Error("local model wrote notes, not an answer") : err; });
+  done.catch(() => {});
+  return {
+    on: (_event, listener) => items.push(listener),
+    onText: listener => texts.push(listener),
+    finalResponse: () => done,
+  };
 }
 
 /**
