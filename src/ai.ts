@@ -45,14 +45,51 @@ export interface Responses {
   stream(params: ResponseParams, options?: { signal?: AbortSignal }): ResponseStream;
 }
 
+/** Messages in OpenAI's shorthand carry no `type`; llama.cpp's server refuses an input item without one ("Cannot
+ * determine type of 'item'"), and OpenAI accepts it either way. */
+export function typedInput<T extends { input?: ResponseParams["input"] }>(params: T): T {
+  if (!Array.isArray(params.input)) return params;
+  return { ...params, input: params.input.map(i => "role" in i && !("type" in i && i.type) ? { ...i, type: "message" } : i) };
+}
+
+/**
+ * A streamed response read event by event, for servers that only resemble OpenAI's stream. llama.cpp's events leave
+ * out the `output` and `output_index` the SDK's stream helper builds on ("snapshot.output is not iterable"), but its
+ * response.completed carries the whole response, so the answer is taken from there.
+ */
+export function plainStream(client: OpenAI, params: ResponseParams, options?: { signal?: AbortSignal }): ResponseStream {
+  const items: Array<(e: { item: OpenAI.Responses.ResponseOutputItem }) => void> = [];
+  const texts: Array<(e: { delta: string; itemId: string }) => void> = [];
+  const done = (async () => {
+    const events = await client.responses.create({ ...typedInput(params), stream: true }, options);
+    let final: OpenAI.Responses.Response | undefined;
+    for await (const e of events) {
+      if (e.type === "response.output_item.added") for (const l of items) l(e);
+      else if (e.type === "response.output_text.delta") for (const l of texts) l({ delta: e.delta, itemId: e.item_id });
+      else if (e.type === "response.completed") final = e.response;
+      else if (e.type === "response.failed" || e.type === "error") throw new Error(`model stream failed: ${JSON.stringify(e).slice(0, 300)}`);
+    }
+    if (!final) throw new Error("model stream ended without response.completed");
+    const text = final.output.flatMap(o => o.type === "message" ? o.content : []).map(c => c.type === "output_text" ? c.text : "").join("");
+    return Object.assign(final, { output_text: text });
+  })();
+  done.catch(() => {});  // the caller's finalResponse() sees the failure
+  return {
+    on: (_event, listener) => items.push(listener),
+    onText: listener => texts.push(listener),
+    finalResponse: () => done,
+  };
+}
+
 /** One model interface: Claude and Gemini are translated by their adapters; the others speak it natively. */
 export function responses(): Responses {
   if (config.provider === "anthropic") return claudeResponses();
   if (config.provider === "gemini") return geminiResponses();
   return {
-    create: (params, options) => ai().responses.create({ ...params, stream: false }, options),
+    create: (params, options) => ai().responses.create({ ...typedInput(params), stream: false }, options),
     stream: (params, options) => {
-      const stream = ai().responses.stream(params as OpenAI.Responses.ResponseCreateParamsStreaming, options);
+      if (config.provider === "compatible") return plainStream(ai(), params, options);
+      const stream = ai().responses.stream(typedInput(params) as OpenAI.Responses.ResponseCreateParamsStreaming, options);
       return {
         on: (event, listener) => stream.on(event, listener),
         onText: listener => stream.on("response.output_text.delta", event => listener({delta:event.delta,itemId:event.item_id})),

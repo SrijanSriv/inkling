@@ -9,7 +9,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { config } from "./config.js";
 import { geminiLoad } from "./gemini.js";
-import { responses, backgroundTuned, hedgedStream, type ResponseParams, type ResponseStream } from "./ai.js";
+import { responses, backgroundTuned, hedgedStream, plainStream, type ResponseParams, type ResponseStream } from "./ai.js";
 import { log } from "./log.js";
 import { appendFile } from "node:fs/promises";
 import path from "node:path";
@@ -75,15 +75,10 @@ let mainCoolUntil = 0;
 const fallbackOn = () => Boolean(config.liveFallbackUrl && config.liveFallbackModel);
 function fallbackStream(params: ResponseParams, signal: AbortSignal): ResponseStream {
   fallbackClient ??= new OpenAI({ baseURL: config.liveFallbackUrl, apiKey: process.env.INKLING_LIVE_FALLBACK_API_KEY || "none", maxRetries: 0, timeout: 30_000 });
-  const s = fallbackClient.responses.stream({
+  return plainStream(fallbackClient, {
     model: config.liveFallbackModel!, instructions: params.instructions, input: params.input, max_output_tokens: params.max_output_tokens,
     ...(config.liveFallbackEffort && { reasoning: { effort: config.liveFallbackEffort } }),
   }, { signal });
-  return {
-    on: (event, listener) => s.on(event, listener),
-    onText: listener => s.on("response.output_text.delta", e => listener({ delta: e.delta, itemId: e.item_id })),
-    finalResponse: () => s.finalResponse(),
-  };
 }
 const status = (err: unknown) => err && typeof err === "object" && "status" in err && typeof err.status === "number" ? err.status : undefined;
 /** Rate limits, server errors and lost connections go to the fallback; a refused request (400) would fail there too. */
