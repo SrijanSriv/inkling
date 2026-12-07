@@ -372,6 +372,7 @@ struct SettingsView: View {
                     Picker("Speech recognition", selection: $settings.asr) {
                         Text("Parakeet").tag("parakeet")
                         Text("Apple").tag("apple")
+                        Text("Nano").tag("nano")
                     }
                     .pickerStyle(.segmented)
                     .disabled(!AsrEngine.appleSupported && settings.asr != "apple")
@@ -388,6 +389,7 @@ struct SettingsView: View {
                 } footer: {
                     Text(!AsrEngine.appleSupported ? "Apple's on-device recognizer needs iOS 26."
                          : settings.asr == "apple" ? "Apple's recognizer, on this phone only: no audio leaves it. Its model downloads once per language."
+                         : settings.asr == "nano" ? "Cohere Transcribe 2 Nano, an open model running on this phone. It downloads once (about 500 MB)."
                          : "Parakeet, an open model running on this phone.")
                 }
                 Section {

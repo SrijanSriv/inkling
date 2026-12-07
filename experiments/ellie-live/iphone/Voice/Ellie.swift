@@ -67,7 +67,8 @@ final class Settings: ObservableObject {
         // A scripted eval call talks to Gemini directly: in ellie mode its words would land in the owner's real chat,
         // memory and WhatsApp. Set in init, so the stored choice is not overwritten.
         mode = Eval.on ? "direct" : defaults.string(forKey: "mode") ?? "ellie"
-        asr = defaults.string(forKey: "asr") ?? "parakeet"
+        AsrEngine.moveToNano()
+        asr = defaults.string(forKey: "asr") ?? "nano"
         asrLocale = defaults.string(forKey: "asrLocale") ?? "en-US"
         // LFM misrelayed most answers in real conversations (docs/ellie-live/phone-2026-12-05.md) and made the reply wait
         // for the whole answer, so this build moves everyone back to Kokoro once. LFM stays as an experimental choice.

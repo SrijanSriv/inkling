@@ -22,9 +22,17 @@ protocol Transcriber: AnyObject, Sendable {
 extension Transcriber { func rebuild() async {} }
 
 enum AsrEngine: String, CaseIterable {
-    case parakeet, apple
-    var title: String { self == .apple ? "Apple" : "Parakeet" }
-    static var chosen: AsrEngine { AsrEngine(rawValue: UserDefaults.standard.string(forKey: "asr") ?? "") ?? .parakeet }
+    case parakeet, apple, nano
+    var title: String { self == .apple ? "Apple" : self == .nano ? "Nano" : "Parakeet" }
+    static var chosen: AsrEngine { moveToNano(); return AsrEngine(rawValue: UserDefaults.standard.string(forKey: "asr") ?? "") ?? .nano }
+    /// Nano replaced Parakeet as the default (2026-12-08): about a third of the errors, and no deaf turns. A phone that
+    /// saved Parakeet moves over once; picking Parakeet again afterwards sticks.
+    static func moveToNano() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: "asrNanoDefault") else { return }
+        d.set(true, forKey: "asrNanoDefault")
+        if d.string(forKey: "asr") != "apple" { d.set("nano", forKey: "asr") }
+    }
     static var chosenLocale: String { UserDefaults.standard.string(forKey: "asrLocale") ?? "en-US" }
     static var appleSupported: Bool { if #available(iOS 26, *) { return SpeechTranscriber.isAvailable }; return false }
 }
@@ -216,5 +224,98 @@ final class AppleTranscriber: Transcriber, @unchecked Sendable {
         task?.cancel()
         await a?.cancelAndFinishNow()
         try? await start()
+    }
+}
+
+/// Cohere Transcribe 2 Nano (450M, open, Core ML through FluidAudio). It reads finished audio rather than streaming, so
+/// it re-reads the turn so far: when a pause starts and once a second while the person talks. Each read starts from
+/// the raw audio, so there is no streaming state to get stuck in (Parakeet's deaf turns). Words lag the speech by one
+/// read (about 0.2 to 0.4 s on the Mac); end of turn stays with Silero and Smart Turn.
+actor NanoTranscriber: Transcriber {
+    private let models: CoherePipeline.LoadedModels
+    private let pipe = CoherePipeline()
+    private var heard: [Float] = []
+    private var latest = ""
+    private var readTo = 0          // samples covered by `latest`
+    private var reading: Task<Void, Never>?
+    private var reads = 0           // which read `reading` is, so a dropped one can't clear a newer one
+    private var quiet = 0, voicedSinceRead = false
+    private var turn = 0            // bumped by reset, so a read from the last turn can't land in this one
+
+    init(_ models: CoherePipeline.LoadedModels) { self.models = models }
+
+    static func load() async throws -> NanoTranscriber {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("nano")
+        let dir = base.appendingPathComponent(Repo.cohereTranscribe2NanoCoreml.folderName)
+        // Every file, not just one: an interrupted download leaves the others missing or as .partial.
+        let files = ["vocab.json", "cohere_encoder.mlmodelc/weights/weight.bin", "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin"]
+        if !files.allSatisfy({ FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }) {
+            try await ModelHub.download(.cohereTranscribe2NanoCoreml, to: base)
+        }
+        return NanoTranscriber(try await CoherePipeline.loadModels(encoderDir: dir, decoderDir: dir, vocabDir: dir, model: .transcribe2Nano))
+    }
+
+    func process(_ samples: [Float]) async {
+        heard += samples
+        if heard.count > CohereAsrConfig.maxSamples {  // one 35 s window: keep the latest
+            let drop = heard.count - CohereAsrConfig.maxSamples
+            heard.removeFirst(drop)
+            readTo = max(0, readTo - drop)
+        }
+        for j in stride(from: 0, to: samples.count, by: 512) {
+            let f = samples[j..<min(j + 512, samples.count)]
+            let rms = (f.reduce(0) { $0 + $1 * $1 } / Float(f.count)).squareRoot()
+            if rms > 0.01 { quiet = 0; voicedSinceRead = true } else { quiet += 1 }
+        }
+        // Before any words, keep only the last half second of quiet: a read of 10 s of silence and then a short
+        // question came back empty (phone eval, 2026-12-08).
+        if latest.isEmpty, reading == nil, quiet >= 30, heard.count > 8000 {
+            heard.removeFirst(heard.count - 8000)
+            readTo = 0; voicedSinceRead = false
+        }
+        // A pause of about 200 ms, or a second of new audio while talking.
+        if voicedSinceRead && (quiet >= 6 || heard.count - readTo >= 16000) { read() }
+    }
+
+    private func read() {
+        guard reading == nil else { return }
+        voicedSinceRead = false
+        reads += 1
+        let audio = heard, end = heard.count, t = turn, n = reads
+        reading = Task {
+            let start = Date()
+            let r = try? await pipe.transcribe(audio: audio, models: models, language: .english, transcriptMode: .verbatim)
+            finished(r?.text, end: end, turn: t, read: n, ms: Int(Date().timeIntervalSince(start) * 1000))
+        }
+    }
+
+    private func finished(_ text: String?, end: Int, turn t: Int, read n: Int, ms: Int) {
+        if n == reads { reading = nil }
+        guard t == turn else { return }
+        if let text { latest = text.trimmingCharacters(in: .whitespaces); readTo = end }
+        else { Diag.log("asr nano: read failed after \(ms) ms") }
+        if ms > 600 { Diag.log("asr nano: slow read, \(ms) ms for \(end / 160) ms of audio") }
+        if voicedSinceRead && (quiet >= 6 || heard.count - readTo >= 16000) { read() }
+    }
+
+    func partial() async -> String { latest }
+
+    func reset() async {
+        turn += 1
+        reading = nil  // a read in flight finishes into the old turn and is dropped
+        heard.removeAll(keepingCapacity: true)
+        latest = ""; readTo = 0; quiet = 0; voicedSinceRead = false
+    }
+
+    /// The words for all audio so far: one more read if audio arrived since the last, within `seconds`.
+    func finish(seconds: Double) async -> String {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if let r = reading { await r.value; continue }
+            // Only quiet since the last read (the pause read already has the words): no read on the turn's path.
+            if !voicedSinceRead || heard.isEmpty { break }
+            read()
+        }
+        return latest
     }
 }

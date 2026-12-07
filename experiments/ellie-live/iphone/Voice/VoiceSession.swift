@@ -145,7 +145,7 @@ final class VoiceModels: ObservableObject {
 
     private func loadListening() async throws {
         if asr != nil { return }
-        let engine = AsrEngine.chosen == .apple && AsrEngine.appleSupported ? AsrEngine.apple : .parakeet
+        let engine = AsrEngine.chosen == .apple && !AsrEngine.appleSupported ? AsrEngine.parakeet : AsrEngine.chosen
         let locale = AsrEngine.chosenLocale
         if let i = steps.firstIndex(where: { $0.id == "asr" }) { steps[i].title = "Speech recognition (\(engine.title)\(engine == .apple && locale == "en-IN" ? ", India" : ""))" }
         let note = Self.firstTime ? "\n\nFirst time only: downloading speech models. This can take a few minutes." : ""
@@ -165,6 +165,8 @@ final class VoiceModels: ObservableObject {
                 let a = AppleTranscriber(locale: Locale(identifier: locale))
                 try await a.prepare()  // the first time, the system downloads Apple's English model
                 asr = a
+            } else if engine == .nano {
+                asr = try await NanoTranscriber.load()  // the first time, downloads the model (about 500 MB)
             } else {
                 let a = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 1280)
                 try await a.loadModels()
@@ -199,7 +201,10 @@ final class VoiceModels: ObservableObject {
     private func loadVoice() async throws -> KokoroAneManager {
         let clock = ContinuousClock.now
         mark("voice", .working(since: Date()))
-        let t = KokoroAneManager(version: .v3)
+        // FluidAudio after 0.18.5 adds a folded ANE generator (beta) whose seven length buckets each compile on first
+        // use: 8 to 19 s of silence before a sentence of a new length (phone, 2026-12-08). The base chain is what the
+        // app ran before, at 0.1 to 0.2 s per piece.
+        let t = KokoroAneManager(version: .v3, foldedGenerator: false)
         try await t.initialize(preloadVoices: [Self.voice])
         // Fillers are the same audio every run: synthesize once, then read them from disk.
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("fillers-v7-\(Self.voice)")
@@ -477,6 +482,7 @@ final class VoiceSession: ObservableObject {
             // stall while the person talks on, so its words count as stale later, and a barge-in waits longer for
             // words. The values are set from those conversations, not measured.
             let apple = VoiceModels.shared.asrEngine == .apple
+            let nano = VoiceModels.shared.asrEngine == .nano  // words come from re-reads, so the last one is awaited at the end
             // A soft end at Smart Turn 0.3 or more starts a draft of the answer (startDraft); 0.5 only marked the phase.
             let rules = Rules(softProb: 0.3, staleMs: apple ? 5000 : 3000)
             let bargeInWait: TimeInterval = apple ? 4 : 1.5
@@ -658,7 +664,7 @@ final class VoiceSession: ObservableObject {
                         // Apple's words lag: ask for its final words rather than drop a turn that had speech. Parakeet
                         // with no words asks its backup recognizer for the same audio.
                         let ownWords = text.split(separator: " ").count
-                        if apple || ownWords == 0, let began = speechBegan, self.lastVoiced.timeIntervalSince(began) >= 0.4 {
+                        if apple || nano || ownWords == 0, let began = speechBegan, self.lastVoiced.timeIntervalSince(began) >= 0.4 {
                             let waited = Date()
                             let final = await asr.finish(seconds: 2)
                             Diag.log("asr \(engine): final \(final.count) characters (partial \(text.count)) after \(Int(Date().timeIntervalSince(waited) * 1000)) ms")

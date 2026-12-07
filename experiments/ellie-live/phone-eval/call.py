@@ -112,13 +112,18 @@ def settled(t0):
         return any(p == "phase speaking" for p in phases) and phases[-1] == "phase listening" or any(p.startswith("eval failed") for p in phases)
     return ok
 
+ASR = None  # --asr: the app's speech recognition for this run only (a UserDefaults argument, not saved)
+
 def run(scenarios, volume):
     global BASE
     sh("osascript", "-e", f"set volume output volume {volume}")
     BASE = len(pull())
     start = time.time()
     # Arguments after "--" reach the app; without it devicectl keeps them and the call never opens.
-    r = sh("xcrun", "devicectl", "device", "process", "launch", "--device", DEVICE, "--terminate-existing", APP, "--", "--talk", "--eval")
+    r = sh("xcrun", "devicectl", "device", "process", "launch", "--device", DEVICE, "--terminate-existing", APP, "--", "--talk", "--eval", *(["-asr", ASR] if ASR else []))
+    if r.returncode:  # right after another app was in front, devicectl sometimes loses the new process: once more
+        time.sleep(5)
+        r = sh(*r.args)
     if r.returncode: sys.exit(f"launch failed: {r.stderr[-300:]}")
     # Loading the speech models takes about 40 s after launch.
     if not wait_for(lambda ls: any(l == "phase listening" for _, l in ls), start, 150): sys.exit("the call did not start")
@@ -234,15 +239,16 @@ def summary(rows):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--only"); ap.add_argument("--volume", type=int, default=60); ap.add_argument("--over-gain", type=float, default=1.0)
+    ap.add_argument("--asr", choices=["parakeet", "apple", "nano"])
     a = ap.parse_args()
-    OVER_GAIN = a.over_gain
+    OVER_GAIN, ASR = a.over_gain, a.asr
     sc = [s for s in SCENARIOS if not a.only or s["id"] in a.only.split(",")]
     synth(sc)
     start, timeline, log = run(sc, a.volume)
     rows = score(timeline, log, sc)
     commit = sh("git", "rev-parse", "--short", "HEAD", cwd=HERE).stdout.strip()
-    s = {"commit": commit, "started": datetime.fromtimestamp(start, timezone.utc).isoformat(), **summary(rows)}
-    out = RES / f"{datetime.fromtimestamp(start, timezone.utc):%Y-%m-%dT%H-%M-%S}-{commit}.json"
+    s = {"commit": commit, "asr": ASR or "app setting", "started": datetime.fromtimestamp(start, timezone.utc).isoformat(), **summary(rows)}
+    out = RES / f"{datetime.fromtimestamp(start, timezone.utc):%Y-%m-%dT%H-%M-%S}-{commit}{'-' + ASR if ASR else ''}.json"
     out.write_text(json.dumps({"summary": s, "turns": rows, "timeline": timeline, "log": log}, indent=1, default=str))
     for r in rows:
         print(f"{'✓' if r['pass'] else '✗'} {r['scenario']}#{r['turn']} end {r['endBy']} {r['endWaitMs']} ms, first sound {r['firstSoundMs']}, words {r['firstWordsMs']} ms, wer {r['wer']}"

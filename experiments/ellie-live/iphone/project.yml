@@ -8,7 +8,7 @@ options:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
-    exactVersion: 0.18.5
+    revision: 5ce731476a  # main after 0.18.5: adds Cohere Transcribe 2 Nano
 targets:
   Bench:
     type: application

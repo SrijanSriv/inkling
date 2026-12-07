@@ -65,6 +65,18 @@ final class Runner: ObservableObject {
 
     func run() async {
         let out = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("iphone-bench.json")
+        if ProcessInfo.processInfo.arguments.contains("--tts-set") {
+            await TtsSetBench(say: say).run()
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--contention") {
+            await ContentionBench(say: say).run()
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--nano") {
+            await NanoBench(say: say).run()
+            return
+        }
         do {
             let dir = Bundle.main.resourceURL!.appendingPathComponent("turns")
             let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: dir.appendingPathComponent("manifest.json")))
