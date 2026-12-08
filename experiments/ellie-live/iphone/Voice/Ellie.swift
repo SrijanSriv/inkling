@@ -173,6 +173,13 @@ enum Ellie {
         return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["drafted"] as? Bool ?? false
     }
 
+    /// Asks the Pi to have the local model read Ellie's prompt now, as voice mode opens: by the first question it is
+    /// ready (re-reading a changed prompt took 10 s on 2026-12-08). Nothing is said or saved; failures don't matter.
+    static func warm(settings: Settings) async {
+        guard let req = try? post(settings, "v1/warm", [:], timeout: 10) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
     /// Tells the Pi about a turn the phone answered with a saved reply, so Ellie's history has it. No model call.
     static func record(settings: Settings, requestId: String, text: String, heard: String?, reply: String) async throws {
         var body: [String: Any] = ["requestId": requestId, "text": text, "spoken": reply]

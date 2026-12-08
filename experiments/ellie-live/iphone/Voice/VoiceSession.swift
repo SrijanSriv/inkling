@@ -309,6 +309,7 @@ final class VoiceSession: ObservableObject {
     // MARK: lifecycle
 
     func start() async {
+        if settings.mode == "ellie" { let settings = settings; Task { await Ellie.warm(settings: settings) } }
         do {
             // Ask for the microphone before the long load, so the prompt appears straight away.
             let allowed = await AVAudioApplication.requestRecordPermission()
