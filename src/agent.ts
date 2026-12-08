@@ -1035,7 +1035,7 @@ const withResults = (text: string, found: string | undefined) => found
  * instructions and history, up to the next message's timestamp) while the person listens and talks. Otherwise each
  * turn read its whole new tail first: 1 to 1.5 s for one turn's words, 4 s and more after the window moved, and the
  * cloud model answered instead (2026-12-08 call, 1 local answer in 6). */
-function warmVoiceTurn(chat: Chat): void {
+export function warmVoiceTurn(chat: Chat): void {
   if (!localOn() || !config.micCompact || chat.group) return;
   const next: Incoming = { text: "", images: [], at: new Date(), source: "microphone", voiceApp: true };
   warmLocal({
@@ -1220,12 +1220,12 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   let system = compactVoice ? voiceInstructions(user, memory, phoneTurn ? "phone" : voiceAppTurn ? "app" : "room") + phoneInstructions : fullSystem + callingInstructions;
   let expandedVoiceTools = false;
   // A question about current public facts (weather, scores, prices) is searched by code before the model answers:
-  // the conversation step answers from two short excerpts, so the local model can take it (1.6 s to first words
-  // against 2.2 s for Gemini with five, whose free tier also stalled past 18 s on 4 of 12, 2026-12-08), and no
-  // tool step is needed. If the excerpts don't answer it, the model asks for tools as usual.
+  // the conversation step answers from two 180-character excerpts, so the local model can take it (1.4 s to first
+  // words, 1.6 s with 250 characters, against 2.2 s for Gemini with five, whose free tier also stalled past 18 s on
+  // 4 of 12, 2026-12-08), and no tool step is needed. If the excerpts don't answer it, the model asks for tools as usual.
   const lookup = voiceAppTurn && batch.length === 1 && !batch[0].images.length && !microphoneIncomplete && exaSearchEnabled()
     && searchesToday() < config.dailySearches && voiceLookup(batch[0].text);
-  let found = lookup ? await webSearch(voiceRequest(batch[0].text), { count: 2, chars: 250 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; }) : undefined;
+  let found = lookup ? await webSearch(voiceRequest(batch[0].text), { count: 2, chars: 180 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; }) : undefined;
   if (found) countSearches(1);
   let voiceDraft = compactVoice && !microphoneIncomplete && (!!found || !voiceTask(batch.map(m=>m.text).join("\n")));
 
@@ -1384,7 +1384,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
           const own = batch.length === 1 && !batch[0].images.length && voiceRequest(batch[0].text);
           if (voiceAppTurn && own && !found && !voiceTask(own) && voicePublic(own) && exaSearchEnabled() && searchesToday() < config.dailySearches
             && !response.output.some(o => o.type === "function_call")) {
-            found = await webSearch(own, { count: 2, chars: 250 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; });
+            found = await webSearch(own, { count: 2, chars: 180 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; });
             if (found) {
               countSearches(1);
               input.splice(input.length - response.output.length);

@@ -14,7 +14,7 @@ import { resetTweetMemory, startTweetEditor, tweetsEnabled } from "./tweets.js";
 import { acknowledgeLinkDelivery, linkWorkflowCandidate, reserveLink, runLinkWorkflow } from "./link-workflow.js";
 import { startCodingNotifications } from "./coding.js";
 import { config, findUserByPhone, getUsers, phonesOf, type User } from "./config.js";
-import { draftVoiceTurn, recordVoiceTurn, respond, type Chat, type ChatActions, type Incoming } from "./agent.js";
+import { draftVoiceTurn, recordVoiceTurn, warmVoiceTurn, respond, type Chat, type ChatActions, type Incoming } from "./agent.js";
 import { disconnectGoogle, googleAccounts, googleConfigured, googleConnectEnabled, googleConnectLink, serviceNames } from "./google.js";
 import { guestMessage, isGuest } from "./guests.js";
 import { keepAlive, keepPending, startedPending, takePending, waitForHandover } from "./handoff.js";
@@ -671,6 +671,12 @@ startLiveTurns({
     const current = getUsers().find(u => u.owner);
     if (!current) return false;
     recordVoiceTurn({ id: current.id, user: current }, text, reply);
+    return true;
+  },
+  warm: () => {
+    const current = getUsers().find(u => u.owner);
+    if (!current) return false;
+    warmVoiceTurn({ id: current.id, user: current });
     return true;
   },
   withdraw: id => {

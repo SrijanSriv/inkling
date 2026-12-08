@@ -26,6 +26,8 @@ export type LiveDeps = {
   draft: (text: string, signal: AbortSignal) => Draft | undefined;
   /** Save a turn the frontend already answered with a saved reply to the owner's history; false with no owner. */
   record: (text: string, reply: string) => boolean;
+  /** Have the local model read the owner's next voice prompt now (the app just opened); false with no owner. */
+  warm: () => boolean;
 };
 export type Draft = { key: string; response: Promise<OpenAI.Responses.Response> };
 
@@ -279,8 +281,11 @@ export function liveServer(deps: LiveDeps, secret: string, timeoutMs: number): h
   };
   return http.createServer(async (req, res) => {
     if (!privateAddress(req.socket.remoteAddress ?? "")) return send(res, 403, { error: "forbidden" });
-    if (req.method !== "POST" || (req.url !== "/v1/turn" && req.url !== "/v1/draft")) return send(res, 404, { error: "not found" });
+    if (req.method !== "POST" || (req.url !== "/v1/turn" && req.url !== "/v1/draft" && req.url !== "/v1/warm")) return send(res, 404, { error: "not found" });
     if (!authorized(req.headers.authorization, secret)) return send(res, 401, { error: "unauthorized" });
+    // Sent when voice mode opens, before the greeting: the prompt may have changed since the last call (new WhatsApp
+    // history, notes), and re-reading it took 10 s on 2026-12-08, while the first question waited behind it.
+    if (req.url === "/v1/warm") return send(res, 200, { warmed: deps.warm() });
     const arrived = Date.now();
     let body: { requestId?: unknown; text?: unknown; mode?: unknown; history?: unknown; stream?: unknown; heard?: unknown; opener?: unknown;
       draftId?: unknown; spoken?: unknown };
