@@ -46,7 +46,7 @@ import { toWallTime } from "./time.js";
 import { cleanToolReply, contentWasDelivered, isHoldingReply, stripToolStatusNotes, toolFailed, toolReplyFallback, unsupportedActionClaim, type ToolResult } from "./tool-replies.js";
 import { callingAvailable, callingOwner, callingTools, requestCall, callSpeechChoice } from "./calling-client.js";
 import { callPlan } from "./calling-types.js";
-import { voiceHistory, voiceHistoryText, voiceInstructions, voiceTools, voiceReply, voiceTask, voiceLookup, voiceRequest, LOCAL_UNSURE, localFits, VOICE_MORE_TOOLS, VOICE_DRAFT_RULE, VOICE_COVERAGE_RULE } from "./voice-context.js";
+import { voiceHistory, voiceHistoryText, voiceInstructions, voiceTools, voiceReply, voiceTask, voiceLookup, voicePublic, voiceRequest, LOCAL_CLAIM, localFits, VOICE_MORE_TOOLS, VOICE_DRAFT_RULE, VOICE_COVERAGE_RULE } from "./voice-context.js";
 import type { VoicePreparation } from "./speech-preparation.js";
 import { phoneToolAllowed } from "./calling-policy.js";
 
@@ -1026,6 +1026,11 @@ export function draftVoiceTurn(chat: Chat, text: string, signal: AbortSignal): {
   return { key: draftKey(model, instructions, prior, text), response };
 }
 
+/** The person's message with search results fetched for it, for the conversation step only (history keeps the words). */
+const withResults = (text: string, found: string | undefined) => found
+  ? `${text}\n\n(Web search results for this, fetched just now in case they help. Use them for any facts. If it needs something they don't have, reply <VOICE_TOOLS>.)\n${found}`
+  : text;
+
 /** After a voice-app turn is saved, the local model reads the start of the next turn's conversation step (the same
  * instructions and history, up to the next message's timestamp) while the person listens and talks. Otherwise each
  * turn read its whole new tail first: 1 to 1.5 s for one turn's words, 4 s and more after the window moved, and the
@@ -1065,7 +1070,7 @@ function sentenceStream(said: string, send: (sentence: string) => void, local = 
     if (!end) return;
     const upTo = text.slice(0, sent + end);
     if (voiceReply(upTo)?.kind !== "reply" || CLAIMS_ACTION.test(upTo) || isHoldingReply(upTo) || unsupportedActionClaim(upTo, [], said)
-      || local && LOCAL_UNSURE.test(upTo)) {
+      || local && LOCAL_CLAIM.test(upTo)) {
       stopped = true;
       return;
     }
@@ -1220,7 +1225,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   // tool step is needed. If the excerpts don't answer it, the model asks for tools as usual.
   const lookup = voiceAppTurn && batch.length === 1 && !batch[0].images.length && !microphoneIncomplete && exaSearchEnabled()
     && searchesToday() < config.dailySearches && voiceLookup(batch[0].text);
-  const found = lookup ? await webSearch(voiceRequest(batch[0].text), { count: 2, chars: 250 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; }) : undefined;
+  let found = lookup ? await webSearch(voiceRequest(batch[0].text), { count: 2, chars: 250 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; }) : undefined;
   if (found) countSearches(1);
   let voiceDraft = compactVoice && !microphoneIncomplete && (!!found || !voiceTask(batch.map(m=>m.text).join("\n")));
 
@@ -1246,7 +1251,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
           detail: "auto",
         }),
       ),
-      { type: "input_text", text: found ? `${userText}\n\n(Search results for this, fetched just now. Answer from them in a sentence or two. If they don't answer it, reply <VOICE_TOOLS>.)\n${found}` : userText },
+      { type: "input_text", text: withResults(userText, found) },
     ],
   });
 
@@ -1322,10 +1327,10 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       // While racing a draft, nothing streams: the draft may win with other words.
       // The answer step after tools ran is streamed too: it is the reply in nearly every turn (search, lists), and the
       // round-1 eval had 0 of 56 ellie-mode turns speaking before the whole reply was ready.
-      if (voiceAppTurn && !reused && !racing && (step === 0 && voiceDraft || step > 0 && usedTools)) {
+      if (voiceAppTurn && !reused && !racing && (voiceDraft || step > 0 && usedTools)) {
         // The phone speaks finished sentences of this step as they arrive (Ellie Live).
         let itemId: string | undefined;
-        const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence), step === 0 && localOn() && !found);
+        const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence), voiceDraft && localOn());
         stream.onText?.(event => { if ((itemId ??= event.itemId) === event.itemId) { liveFirstToken(batch.at(-1)?.requestId); feed(event.delta); } });
       }
       // Streaming shows the moment a search or tool starts, so the acknowledgement lands within a second or two.
@@ -1369,11 +1374,27 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       if (voiceDraft) {
         voiceDraft = false;
         const draft = voiceReply(response.output_text);
-        if (draft?.kind === "reply" && !CLAIMS_ACTION.test(draft.reply) && !isHoldingReply(draft.reply) && !(localOn() && !found && LOCAL_UNSURE.test(draft.reply))
+        if (draft?.kind === "reply" && !CLAIMS_ACTION.test(draft.reply) && !isHoldingReply(draft.reply) && !(localOn() && LOCAL_CLAIM.test(draft.reply))
           && !response.output.some(o=>o.type === "function_call" || o.type === "web_search_call")) {
           response = { ...response, output_text: draft.reply };
         } else {
           preparation?.invalidate();
+          // A public question the conversation step couldn't answer ("what's the population of Japan") is searched by
+          // code and asked again, so the local model can answer it from the excerpts instead of a slow tool step.
+          const own = batch.length === 1 && !batch[0].images.length && voiceRequest(batch[0].text);
+          if (voiceAppTurn && own && !found && !voiceTask(own) && voicePublic(own) && exaSearchEnabled() && searchesToday() < config.dailySearches
+            && !response.output.some(o => o.type === "function_call")) {
+            found = await webSearch(own, { count: 2, chars: 250 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; });
+            if (found) {
+              countSearches(1);
+              input.splice(input.length - response.output.length);
+              const asked = input.at(-1) as { content: Array<{ type: string; text?: string }> };
+              const words = asked.content.find(c => c.type === "input_text");
+              if (words) words.text = withResults(userText, found);
+              voiceDraft = true;
+              continue;
+            }
+          }
           // The routing marker can only load permitted definitions, never execute a model-written command.
           expandVoice();
           for (const item of response.output) if (item.type === "function_call") input.push({

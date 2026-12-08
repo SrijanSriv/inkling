@@ -16,17 +16,18 @@ export function voiceReply(raw: string): { kind: "reply" | "tools"; reply: strin
 }
 
 /**
- * Words about things only tools can do. With a local model on the conversation step, a turn that mentions them goes
- * to the main provider, and a local reply that mentions them is dropped for the tool step: in the all-local eval
- * (2026-12-07) Qwen3.5 4B said "I've got it added to your reminders" with no tool called, which CLAIMS_ACTION misses.
+ * A local reply that says it did or will do something only tools can do: dropped for the tool step. In the all-local
+ * eval (2026-12-07) Qwen3.5 4B said "I've got it added to your reminders" with no tool called, which CLAIMS_ACTION
+ * misses. Only the reply is screened: screening the person's words for the same topics sent plain chat ("I've put in
+ * a new search functionality for you") to Gemini, which took 6 to 16 s and sent it to WhatsApp (2026-12-08 call).
  */
-export const LOCAL_UNSURE = /\b(?:remind\w*|reminders?|alarms?|timers?|lists?|calendar|schedul\w*|meeting|appointment|book\w*|order\w*|send\w*|sent|e-?mail\w*|messag\w*|whatsapp|cancel\w*|delet\w*|remov\w*|add(?:ed|ing)?|set|saved?|note(?:d|s)?|buy|bought|shopping|call(?:ing)? (?:him|her|them|my|mum|mom|dad)|play\w*|queue\w*|weather|news|search\w*|look(?:ed|ing)? (?:it |that )?up)\b/i;
+export const LOCAL_CLAIM = /\b(?:i'?ll|i will|let me|i'?m going to|i'?ve|i have|got (?:it|that|you)|i just|done)\b[^.!?]{0,30}\b(?:remind\w*|set|add\w*|sen[dt]\w*|text\w*|messag\w*|e-?mail\w*|book\w*|order\w*|schedul\w*|cancel\w*|delet\w*|remov\w*|not(?:e|ed)|sav\w*|play\w*|queu\w*|call\w*|search\w*|look\w* (?:it |that |this )?up|check\w*)\b|\b(?:to|in|on|from) your (?:reminders?|lists?|calendar|queue|notes?|schedule)\b/i;
 
 /** Sums: the 4B model without thinking said "about two thousand five hundred" for 350 a day for a week. */
 const LOCAL_MATH = /\b(?:how (?:much|many)|times|plus|minus|divided|multipl\w*|percent|per ?cent|average|total|sum|add up|convert\w*)\b|\d\s*[-+*\/x×%]\s*\d/i;
 
-/** Whether the local model may answer the person's words on the conversation step. */
-export const localFits = (words: string) => !LOCAL_UNSURE.test(words) && !LOCAL_MATH.test(words);
+/** Requests for actions never reach the conversation step (voiceTask sends them to tools), so only sums stay off it. */
+export const localFits = (words: string) => !LOCAL_MATH.test(words);
 
 /** The person's own words: voice-app notes (an interrupted reply, an opener already said) come first in the text, and
  * a leading "hey <name>" isn't part of the request either. */
@@ -39,9 +40,13 @@ export function voiceRequest(text: string): string {
  * (calendar, mail, lists) or an action: those still go to tools. A speed hint only, like voiceTask. */
 export function voiceLookup(text: string): boolean {
   const request = voiceRequest(text);
-  if (/^(?:(?:hey|hi|okay|ok|please|can you|could you|would you)\s*[,!]?\s*)*(?:play|pause|stop|skip|queue|remind|open|browse|send|schedule|book|create|save|remember|forget|draw|cancel|delete|move|change|update|reschedule)\b/iu.test(request)
-    || /\b(?:my|our) (?:calendar|schedule|agenda|meetings?|events?|inbox|e-?mails?|mail|reminders?|lists?|shopping list|tasks?|notes?)\b|\bremind me\b/iu.test(request)) return false;
-  return /\b(?:weather|forecast|temperature|raining|news|headlines?|scores?|who won|won the|winner of|price of|prices? today|exchange rate|stock|sensex|nifty|bitcoin|crypto|sunset|sunrise|latest|right now|this week|released?|release date|box office|search (?:for|the web))\b/iu.test(request);
+  return voicePublic(request) && /\b(?:weather|forecast|temperature|raining|news|headlines?|scores?|who won|won the|winner of|price of|prices? today|exchange rate|stock|sensex|nifty|bitcoin|crypto|sunset|sunrise|latest|right now|this week|released?|release date|box office|search (?:for|the web|online)|look up \w+|find out)\b/iu.test(request);
+}
+
+/** Not an action and not about their own data (calendar, mail, lists, reminders): safe to search the web for. */
+export function voicePublic(request: string): boolean {
+  return !(/^(?:(?:hey|hi|okay|ok|please|can you|could you|would you)\s*[,!]?\s*)*(?:play|pause|stop|skip|queue|remind|open|browse|send|schedule|book|create|save|remember|forget|draw|cancel|delete|move|change|update|reschedule)\b/iu.test(request)
+    || /\b(?:my|our) (?:calendar|schedule|agenda|meetings?|events?|inbox|e-?mails?|mail|reminders?|lists?|shopping list|tasks?|notes?)\b|\bremind me\b/iu.test(request));
 }
 
 /** A speed hint only: unrecognised requests can still route to tools through the model. Never an access check. */
