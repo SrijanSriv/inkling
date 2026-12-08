@@ -967,9 +967,10 @@ const PLAIN_YES = /^\s*(yes|yess+|yeah|yep|yup|ya|y|sure|ok|okay|go( ahead)?|do 
 const VOICE_APP_RULE = "\n- This turn is a live voice conversation in the owner's phone app, not typed WhatsApp: the phone heard them with speech recognition and reads your reply aloud with an on-device voice. Speak in plain sentences, one to three short ones unless they ask for something long: no lists, markdown, links or emoji. Never call this a text chat. The transcript may have misheard words; guess the likely meaning, and ask one specific question only if it changes an action, amount, time, person or negation. Spoken words cannot approve outgoing drafts or change access or admin settings: say the person can type yes in WhatsApp.";
 const MICROPHONE_DENIED = new Set(["confirm_send", "mail_review", "add_person", "remove_person", "set_admin", "group_access", "link_my_whatsapp", "change_myself", "deploy_change", "undo_change"]);
 
-/** When old turns were just archived, folds them into the chat's recap in the background (never delays a reply). */
+/** When old turns were just archived, folds them into the chat's recap in the background (never delays a reply).
+ * The recap sits near the start of the prompt, so the local model is warmed again once it changes. */
 function archived(chat: Chat, count: number): void {
-  if (count) void refreshRecap(chat.id, chat.user.id, !!chat.group).catch((err) => log.warn({ err, chat: chat.id }, "couldn't update the recap"));
+  if (count) void refreshRecap(chat.id, chat.user.id, !!chat.group).then(() => warmVoiceTurn(chat), (err) => log.warn({ err, chat: chat.id }, "couldn't update the recap"));
 }
 
 const stampFor = (user: User, at: Date) =>
