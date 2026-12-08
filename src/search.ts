@@ -23,15 +23,15 @@ export const searchTool: OpenAI.Responses.FunctionTool = {
 type ExaResult = { title?: string; url?: string; publishedDate?: string; highlights?: string[] };
 
 /** Short excerpts from the top results, numbered, each with its link: every character is read before the reply starts. */
-export async function webSearch(query: string): Promise<string> {
+export async function webSearch(query: string, { count = 5, chars = 400 } = {}): Promise<string> {
   const country = process.env.INKLING_SEARCH_COUNTRY?.trim().toUpperCase();
   const response = await fetch("https://api.exa.ai/search", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": key() },
     body: JSON.stringify({
-      query: query.slice(0, 300), type: process.env.INKLING_EXA_SEARCH_TYPE || "lite", numResults: 5,
+      query: query.slice(0, 300), type: process.env.INKLING_EXA_SEARCH_TYPE || "lite", numResults: count,
       ...(country && /^[A-Z]{2}$/.test(country) && { userLocation: country }),
-      contents: { highlights: { maxCharacters: 400 } },
+      contents: { highlights: { maxCharacters: chars } },
     }),
     signal: AbortSignal.timeout(8000),
   });

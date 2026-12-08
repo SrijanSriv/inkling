@@ -46,7 +46,7 @@ import { toWallTime } from "./time.js";
 import { cleanToolReply, contentWasDelivered, isHoldingReply, stripToolStatusNotes, toolFailed, toolReplyFallback, unsupportedActionClaim, type ToolResult } from "./tool-replies.js";
 import { callingAvailable, callingOwner, callingTools, requestCall, callSpeechChoice } from "./calling-client.js";
 import { callPlan } from "./calling-types.js";
-import { voiceHistory, voiceHistoryText, voiceInstructions, voiceTools, voiceReply, voiceTask, LOCAL_UNSURE, localFits, VOICE_MORE_TOOLS, VOICE_DRAFT_RULE, VOICE_COVERAGE_RULE } from "./voice-context.js";
+import { voiceHistory, voiceHistoryText, voiceInstructions, voiceTools, voiceReply, voiceTask, voiceLookup, voiceRequest, LOCAL_UNSURE, localFits, VOICE_MORE_TOOLS, VOICE_DRAFT_RULE, VOICE_COVERAGE_RULE } from "./voice-context.js";
 import type { VoicePreparation } from "./speech-preparation.js";
 import { phoneToolAllowed } from "./calling-policy.js";
 
@@ -1214,7 +1214,15 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   fullSystem += phoneInstructions;
   let system = compactVoice ? voiceInstructions(user, memory, phoneTurn ? "phone" : voiceAppTurn ? "app" : "room") + phoneInstructions : fullSystem + callingInstructions;
   let expandedVoiceTools = false;
-  let voiceDraft = compactVoice && !microphoneIncomplete && !voiceTask(batch.map(m=>m.text).join("\n"));
+  // A question about current public facts (weather, scores, prices) is searched by code before the model answers:
+  // the conversation step answers from two short excerpts, so the local model can take it (1.6 s to first words
+  // against 2.2 s for Gemini with five, whose free tier also stalled past 18 s on 4 of 12, 2026-12-08), and no
+  // tool step is needed. If the excerpts don't answer it, the model asks for tools as usual.
+  const lookup = voiceAppTurn && batch.length === 1 && !batch[0].images.length && !microphoneIncomplete && exaSearchEnabled()
+    && searchesToday() < config.dailySearches && voiceLookup(batch[0].text);
+  const found = lookup ? await webSearch(voiceRequest(batch[0].text), { count: 2, chars: 250 }).catch(err => { log.warn({ err }, "voice lookup failed"); return undefined; }) : undefined;
+  if (found) countSearches(1);
+  let voiceDraft = compactVoice && !microphoneIncomplete && (!!found || !voiceTask(batch.map(m=>m.text).join("\n")));
 
   const messages = batch.map((m) => stamped(m, user, !!group)).join("\n");
   const userText = group?.recent.length
@@ -1224,7 +1232,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
 
   const input: Input[] = conversationInput(chat.id, compactVoice);
   // A draft the phone asked for while the person was still talking, used only if it was made from this exact context.
-  const draft = voiceAppTurn && voiceDraft && batch.length === 1 ? liveDraft(batch[0].requestId) : undefined;
+  const draft = voiceAppTurn && voiceDraft && !found && batch.length === 1 ? liveDraft(batch[0].requestId) : undefined;
   const draftMatches = !!draft && draft.key === draftKey(model, system + VOICE_DRAFT_RULE, input, batch[0].text);
   // Set when the voice app withdraws this turn (the person kept talking); it stops only the conversation step.
   const withdrawn = voiceAppTurn ? liveSignal(batch.at(-1)?.requestId) : undefined;
@@ -1238,7 +1246,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
           detail: "auto",
         }),
       ),
-      { type: "input_text", text: userText },
+      { type: "input_text", text: found ? `${userText}\n\n(Search results for this, fetched just now. Answer from them in a sentence or two. If they don't answer it, reply <VOICE_TOOLS>.)\n${found}` : userText },
     ],
   });
 
@@ -1304,7 +1312,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       const request = (signal?: AbortSignal) => responses().stream(stepRequest, signal ? { signal } : undefined);
       // The conversation-only step of a voice-app turn goes to the local model when one is set (INKLING_LIVE_LOCAL_*),
       // unless the words are about something only a tool can do; tool steps always use the main provider.
-      const local = voiceAppTurn && voiceDraft && !microphoneIncomplete && localOn() && localFits(messages);
+      const local = voiceAppTurn && voiceDraft && !microphoneIncomplete && localOn() && (!!found || localFits(messages));
       // Voice-app turns wait on the model's slow tail, so a silent first request gets a twin (INKLING_LIVE_HEDGE_MS).
       const stream = reused ? { on: () => {}, finalResponse: async () => reused } as ResponseStream
         : local ? localFirst(stepRequest, s => request(s), signal)
@@ -1317,7 +1325,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       if (voiceAppTurn && !reused && !racing && (step === 0 && voiceDraft || step > 0 && usedTools)) {
         // The phone speaks finished sentences of this step as they arrive (Ellie Live).
         let itemId: string | undefined;
-        const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence), step === 0 && localOn());
+        const feed = sentenceStream(messages, sentence => liveDelta(batch.at(-1)?.requestId, sentence), step === 0 && localOn() && !found);
         stream.onText?.(event => { if ((itemId ??= event.itemId) === event.itemId) { liveFirstToken(batch.at(-1)?.requestId); feed(event.delta); } });
       }
       // Streaming shows the moment a search or tool starts, so the acknowledgement lands within a second or two.
@@ -1361,7 +1369,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
       if (voiceDraft) {
         voiceDraft = false;
         const draft = voiceReply(response.output_text);
-        if (draft?.kind === "reply" && !CLAIMS_ACTION.test(draft.reply) && !isHoldingReply(draft.reply) && !(localOn() && LOCAL_UNSURE.test(draft.reply))
+        if (draft?.kind === "reply" && !CLAIMS_ACTION.test(draft.reply) && !isHoldingReply(draft.reply) && !(localOn() && !found && LOCAL_UNSURE.test(draft.reply))
           && !response.output.some(o=>o.type === "function_call" || o.type === "web_search_call")) {
           response = { ...response, output_text: draft.reply };
         } else {

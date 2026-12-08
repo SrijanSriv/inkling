@@ -28,11 +28,25 @@ const LOCAL_MATH = /\b(?:how (?:much|many)|times|plus|minus|divided|multipl\w*|p
 /** Whether the local model may answer the person's words on the conversation step. */
 export const localFits = (words: string) => !LOCAL_UNSURE.test(words) && !LOCAL_MATH.test(words);
 
+/** The person's own words: voice-app notes (an interrupted reply, an opener already said) come first in the text, and
+ * a leading "hey <name>" isn't part of the request either. */
+export function voiceRequest(text: string): string {
+  const names = [config.name, ...config.aliases].filter(Boolean).map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
+  return text.trim().replace(/^(?:\((?:They interrupted your last spoken reply|You already began your spoken reply)[^)]*\)\s*)+/u, "").replace(new RegExp(`^(?:hey\\s+)?(?:${names.join("|")})[\\s,!:]+`,"iu"), "");
+}
+
+/** A question about current public facts that code can search for before the model answers. Never their own data
+ * (calendar, mail, lists) or an action: those still go to tools. A speed hint only, like voiceTask. */
+export function voiceLookup(text: string): boolean {
+  const request = voiceRequest(text);
+  if (/^(?:(?:hey|hi|okay|ok|please|can you|could you|would you)\s*[,!]?\s*)*(?:play|pause|stop|skip|queue|remind|open|browse|send|schedule|book|create|save|remember|forget|draw|cancel|delete|move|change|update|reschedule)\b/iu.test(request)
+    || /\b(?:my|our) (?:calendar|schedule|agenda|meetings?|events?|inbox|e-?mails?|mail|reminders?|lists?|shopping list|tasks?|notes?)\b|\bremind me\b/iu.test(request)) return false;
+  return /\b(?:weather|forecast|temperature|raining|news|headlines?|scores?|who won|won the|winner of|price of|prices? today|exchange rate|stock|sensex|nifty|bitcoin|crypto|sunset|sunrise|latest|right now|this week|released?|release date|box office|search (?:for|the web))\b/iu.test(request);
+}
+
 /** A speed hint only: unrecognised requests can still route to tools through the model. Never an access check. */
 export function voiceTask(text: string): boolean {
-  const names = [config.name, ...config.aliases].filter(Boolean).map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
-  // Voice-app notes (an interrupted reply, an opener already said) come first in the text: they are not the request.
-  const request = text.trim().replace(/^(?:\((?:They interrupted your last spoken reply|You already began your spoken reply)[^)]*\)\s*)+/u, "").replace(new RegExp(`^(?:hey\\s+)?(?:${names.join("|")})[\\s,!:]+`,"iu"), "");
+  const request = voiceRequest(text);
   // Topic nouns and past-tense descriptions are conversation, not evidence of an action request.
   // Other requests still reach every permitted tool through VOICE_TOOLS.
   return /^(?:(?:hey|hi|okay|ok|please|can you|could you|would you)\s*[,!]?\s*)*(?:play|pause|stop|skip|queue|remind|search|find|open|browse|send|schedule|book|create|save|remember|forget|draw|cancel|delete|move|change|update|reschedule)\b/iu.test(request)
