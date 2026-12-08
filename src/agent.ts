@@ -29,6 +29,7 @@ import { callGmailTool, emailReplyTarget, gmailTools, MailSendUncertain, sendEma
 import { assistantMailBody, controlMailReview, mailReviewEnabled, mailReviewIdFor, mailReviewTools, markMailReplySent } from "./mail-review.js";
 import { mailSender, sharedMailSender } from "./mail-access.js";
 import { callWorkspaceTool, workspaceTools } from "./gdrive.js";
+import { exaSearchEnabled, searchTool, webSearch } from "./search.js";
 import { finalDraft, forgetSignIns, signedInSites, webConfirm, webEnabled, webSignIn, webTask } from "./web-agent.js";
 import { addAutoReply, listAutoReplies, removeAutoReply } from "./auto-replies.js";
 import { googleAccounts, googleConnectEnabled } from "./google.js";
@@ -806,7 +807,7 @@ What you can do:
 ${
   canSearch
     ? "- You have live web search. For anything current (weather, opening hours, prices, news, directions, reviews), search instead of saying you can't access live information. Use open_link to read a specific page."
-    : config.webSearch
+    : config.webSearch || exaSearchEnabled()
       ? "- Web search has hit today's limit. Say so if someone needs something current, and offer to open a link they send with open_link."
       : "- You don't have web search. If someone needs something current, say so and offer to open a link they send with open_link."
 }
@@ -1141,11 +1142,14 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
   const calendarHere =
     !isGuest(user) &&
     (group ? group.members.some((m) => googleAccounts(m.id).some((a) => a.calendar)) : accounts.some((a) => a.calendar));
-  const canSearch = config.webSearch && searchesToday() < config.dailySearches;
+  // The provider's own search when it has one, else Exa's (EXA_API_KEY) through a function tool.
+  const exaSearch = !config.webSearch && exaSearchEnabled();
+  const canSearch = (config.webSearch || exaSearch) && searchesToday() < config.dailySearches;
   // Guests get no personal website sessions, Google sign-in, morning briefs or saved locations.
   const guest = isGuest(user);
   let tools: OpenAI.Responses.Tool[] = [
-    ...(canSearch
+    ...(canSearch && exaSearch ? [searchTool] : []),
+    ...(canSearch && !exaSearch
       ? [{ type: "web_search" as const, user_location: { type: "approximate" as const, timezone: user.timezone, ...(user.city && { city: user.city }) } }]
       : []),
     ...ownTools,
@@ -1719,6 +1723,11 @@ async function runTool(
           const result=await articleAudio.start(chat.id,chat.user.id,musicRequestKey??call.call_id,String(args.url??""),String(args.focus??""),conversation,{send:actions.send,voice:actions.sendVoice,allowed:actions.articleVoiceAllowed});
           did.push("sent article voice preparation update");return output(result);
         }catch{return output("Error: I couldn’t start that voice walkthrough. Make sure the article link is in this chat and try again after any current walkthrough finishes.");}
+      }
+      case "web_search": {
+        if (!exaSearchEnabled() || searchesToday() >= config.dailySearches) return output("Web search isn't available right now.");
+        countSearches(1);
+        return output(await webSearch(String(args.query ?? "")));
       }
       case "open_link":
         return output(await openLink(String(args.url), conversation));
