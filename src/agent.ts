@@ -9,7 +9,7 @@ import { configureLinkWorkflow, linkWorkflowTools } from "./link-workflow.js";
 import { rawMusicReply, missingMusicDetails } from "./music-replies.js";
 import { codingEnabled, codingQuestions, codingTools, controlCoding } from "./coding.js";
 import OpenAI from "openai";
-import { hedgedStream, localFirst, localOn, media, responses, tuned, type ResponseStream } from "./ai.js";
+import { hedgedStream, localFirst, localOn, warmLocal, media, responses, tuned, type ResponseStream } from "./ai.js";
 import { liveDelta, liveDraft, liveFirstToken, liveSignal, liveStatus, liveStep, withoutFillers } from "./live-turns.js";
 import { createHash } from "node:crypto";
 import { endTurn, generation, startTurn, tool as trackTool, track, type Turn } from "./analytics.js";
@@ -1026,11 +1026,25 @@ export function draftVoiceTurn(chat: Chat, text: string, signal: AbortSignal): {
   return { key: draftKey(model, instructions, prior, text), response };
 }
 
+/** After a voice-app turn is saved, the local model reads the start of the next turn's conversation step (the same
+ * instructions and history, up to the next message's timestamp) while the person listens and talks. Otherwise each
+ * turn read its whole new tail first: 1 to 1.5 s for one turn's words, 4 s and more after the window moved, and the
+ * cloud model answered instead (2026-12-08 call, 1 local answer in 6). */
+function warmVoiceTurn(chat: Chat): void {
+  if (!localOn() || !config.micCompact || chat.group) return;
+  const next: Incoming = { text: "", images: [], at: new Date(), source: "microphone", voiceApp: true };
+  warmLocal({
+    instructions: voiceInstructions(chat.user, loadMemory(chat.id), "app") + VOICE_DRAFT_RULE,
+    input: [...conversationInput(chat.id, true), { role: "user", content: [{ type: "input_text", text: stamped(next, chat.user, false) }] }],
+  });
+}
+
 /** A voice-app turn the phone answered itself with a saved reply (a greeting, a thanks): kept in the history like
  * any turn, so the next answer knows it was said. No model call. */
 export function recordVoiceTurn(chat: Chat, text: string, reply: string): void {
   const message: Incoming = { text, images: [], at: new Date(), source: "microphone", voiceApp: true };
   archived(chat, appendHistory(chat.id, [{ role: "user", content: stamped(message, chat.user, false) }, { role: "assistant", content: withoutFillers(reply) }]));
+  warmVoiceTurn(chat);
 }
 
 /**
@@ -1542,6 +1556,7 @@ export async function respond(chat: Chat, batch: Incoming[], actions: ChatAction
     { role: "user", content: saved, sourceIds: batch.map(m => m.requestId || `at-${m.at.getTime()}`) },
     { role: "assistant", content: [phoneTurn ? phoneInterrupted ? "(Phone turn interrupted; audio delivery was not verified.)" : "(Phone answer generated; audio delivery was not verified.)" : "", voiceAppTurn ? withoutFillers(reply) : reply, ...(phoneInterrupted ? toolResults.map(r => `(${r.name}: ${r.output})`) : []), ...did.map((d) => `(${d})`)].filter(Boolean).join("\n") },
   ]));
+  if (voiceAppTurn) warmVoiceTurn(chat);
   if (!group && tweetsEnabled(user.id, chat.id) && !automatic) for (const incoming of batch) {
     if (!incoming.images.length) captureTweetInput(user.id, { id: incoming.requestId || `at-${incoming.at.getTime()}`, kind: "owner", text: incoming.text, at: incoming.at.getTime() });
   }

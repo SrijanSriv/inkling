@@ -106,16 +106,25 @@ export const localOn = () => Boolean(config.liveLocalUrl && config.liveLocalMode
  * when the local one fails or has sent nothing after INKLING_LIVE_LOCAL_AFTER_MS. The local server gets a plain
  * request: no tools (this step has none) and no provider extras. `won` hears which answered (0 local, 1 main).
  */
+const local = () => localClient ??= new OpenAI({ baseURL: config.liveLocalUrl, apiKey: process.env.INKLING_LIVE_LOCAL_API_KEY || "none", maxRetries: 0, timeout: 60_000 });
+
+/** Has the local server read a prompt into its cache without answering it. The next request that starts the same way
+ * only reads what follows: on a slow GPU (about 120 tokens a second) that is most of its wait. */
+export function warmLocal(params: Pick<ResponseParams, "instructions" | "input">): void {
+  if (!localOn()) return;
+  local().responses.create(typedInput({ model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: 1 })).catch(() => {});
+}
+
 export function localFirst(params: ResponseParams, main: (signal: AbortSignal) => ResponseStream, signal?: AbortSignal, won?: (i: number) => void): ResponseStream {
-  localClient ??= new OpenAI({ baseURL: config.liveLocalUrl, apiKey: process.env.INKLING_LIVE_LOCAL_API_KEY || "none", maxRetries: 0, timeout: 60_000 });
-  const local = (s: AbortSignal) => {
+  const client = local();
+  const first = (s: AbortSignal) => {
     const control = new AbortController();
     s.addEventListener("abort", () => control.abort(), { once: true });
-    return screened(plainStream(localClient!, {
+    return screened(plainStream(client, {
       model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: params.max_output_tokens,
     }, { signal: control.signal }), control);
   };
-  return hedgedStream(local, config.liveLocalAfterMs, signal, { second: main, retryOn: () => true, won });
+  return hedgedStream(first, config.liveLocalAfterMs, signal, { second: main, retryOn: () => true, won });
 }
 
 // Notes to itself instead of an answer: on the phone eval (2026-12-07) Qwen3.5 4B, given the fragment "Any", began
