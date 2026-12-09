@@ -561,7 +561,10 @@ final class VoiceSession: ObservableObject {
                                 // finished by now was never heard to stop, and the turn waited for them to say it again
                                 // (2026-12-10 call, 9 s twice).
                                 _ = policy.frame(speech: true, ms: 32, transcript: text)
-                                if speechBegan == nil { speechBegan = since }
+                                if speechBegan == nil { speechBegan = since.addingTimeInterval(-0.8) }
+                                // Their voice while she was paused: without it the final read was skipped as too short and
+                                // the turn kept its rough partial words.
+                                self.lastVoiced = max(self.lastVoiced, pausedVoiceAt)
                             } else if !text.trimmingCharacters(in: .whitespaces).isEmpty, self.onlyHerWords(text) {
                                 if !echoLogged { Diag.log("barge-in words are her own (\(text.count) characters): waiting"); echoLogged = true }
                             } else if !text.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -574,7 +577,10 @@ final class VoiceSession: ObservableObject {
                                 // finished by now was never heard to stop, and the turn waited for them to say it again
                                 // (2026-12-10 call, 9 s twice).
                                 _ = policy.frame(speech: true, ms: 32, transcript: text)
-                                if speechBegan == nil { speechBegan = since }
+                                if speechBegan == nil { speechBegan = since.addingTimeInterval(-0.8) }
+                                // Their voice while she was paused: without it the final read was skipped as too short and
+                                // the turn kept its rough partial words.
+                                self.lastVoiced = max(self.lastVoiced, pausedVoiceAt)
                             } else if Date().timeIntervalSince(since) > bargeInWait, pausedVoiced >= 25 {
                                 // About 0.8 s of voice while she is paused (her echo is gone): a person is talking
                                 // and the recognizer is behind. Resuming would talk over them.
@@ -584,7 +590,10 @@ final class VoiceSession: ObservableObject {
                                 self.personSpoke()
                                 self.lastVoiced = pausedVoiceAt
                                 _ = policy.frame(speech: true, ms: 32, transcript: text)
-                                if speechBegan == nil { speechBegan = since }
+                                if speechBegan == nil { speechBegan = since.addingTimeInterval(-0.8) }
+                                // Their voice while she was paused: without it the final read was skipped as too short and
+                                // the turn kept its rough partial words.
+                                self.lastVoiced = max(self.lastVoiced, pausedVoiceAt)
                             } else if Date().timeIntervalSince(since) > bargeInWait, Date().timeIntervalSince(pausedVoiceAt) > 0.6 {
                                 Diag.log("barge-in dropped: no words, \(pausedVoiced) voiced frames; resuming")
                                 tentative = nil
@@ -597,8 +606,10 @@ final class VoiceSession: ObservableObject {
                             }
                             continue
                         }
+                        // Kept for a barge-in: the ~320 ms that wins one starts after the person's first words, so a
+                        // shorter tail lost them ("is it close to Indonesia" came out "close to inertia", 2026-12-10).
                         tail += audio
-                        if tail.count > 10 * 512 { tail.removeFirst(tail.count - 10 * 512) }
+                        if tail.count > 24 * 512 { tail.removeFirst(tail.count - 24 * 512) }
                         let floor = max(0.12, self.echoRms * 2.5)
                         let peak = audio.reduce(0) { max($0, abs($1)) }
                         overRun = speech && peak > floor ? overRun + 1 : max(0, overRun - 1)
