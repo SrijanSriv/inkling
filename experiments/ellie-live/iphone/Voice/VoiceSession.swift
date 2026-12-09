@@ -296,6 +296,8 @@ final class VoiceSession: ObservableObject {
     /// with real turns, and none for 5 minutes after a rate limit.
     private struct Draft { let id: String; let words: String; let heard: String?; let task: Task<Void, Never> }
     private var draft: Draft?
+    private var readAheadSent = ""          // the words last sent to be read ahead in this turn
+    private var readAheadAt = Date.distantPast
     private var draftTried = false
     private var draftsOffUntil = Date.distantPast
     private static var requestTimes: [Date] = []
@@ -626,7 +628,7 @@ final class VoiceSession: ObservableObject {
                         chunk.removeAll(keepingCapacity: true)
                         text = await asr.partial()
                         if !text.isEmpty { self.partial = text }
-                        if text != lastText { lastText = text; textChanged = Date() }
+                        if text != lastText { lastText = text; textChanged = Date(); self.readAhead([self.pendingText, text].filter { !$0.isEmpty }.joined(separator: " ")) }
                         if !firstWordsLogged, !text.trimmingCharacters(in: .whitespaces).isEmpty, let b = speechBegan {
                             firstWordsLogged = true
                             Diag.log("asr \(engine): first words \(Int(Date().timeIntervalSince(b) * 1000)) ms after speech began")
@@ -816,6 +818,7 @@ final class VoiceSession: ObservableObject {
         let heard = heardBeforeCut
         heardBeforeCut = nil
         draftTried = false
+        readAheadSent = ""
         // Small talk, the whole turn of it: a saved reply at once, and the Pi only records the turn.
         if lfm == nil, !revising, let kind = SavedReplies.kind(of: words) {
             dropDraft("saved reply")
@@ -1006,6 +1009,18 @@ final class VoiceSession: ObservableObject {
         }
         draft = Draft(id: id, words: words, heard: heard, task: task)
         Diag.log("\(id) fired (\(why))")
+    }
+
+    /// While the person talks, the Pi's local model reads the words so far (see Ellie.readAhead). At most one a
+    /// second: the Pi keeps only the newest anyway, and the model has one slot.
+    private func readAhead(_ words: String) {
+        guard phase == .hearing, settings.mode == "ellie", words.count >= 8, words != readAheadSent,
+              Date().timeIntervalSince(readAheadAt) >= 0.8 else { return }
+        readAheadSent = words
+        readAheadAt = Date()
+        Diag.log("read-ahead \(words.count) characters")
+        let settings = settings, heard = heardBeforeCut
+        Task { await Ellie.readAhead(settings: settings, text: words, heard: heard) }
     }
 
     private func dropDraft(_ why: String) {

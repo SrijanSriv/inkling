@@ -180,6 +180,15 @@ enum Ellie {
         _ = try? await URLSession.shared.data(for: req)
     }
 
+    /// Sends the words heard so far while the person is still talking, so the local model has read them by the time
+    /// the turn ends and only reads the last few words then (reading took a median 0.5 s a turn, 2026-12-09).
+    static func readAhead(settings: Settings, text: String, heard: String?) async {
+        var body: [String: Any] = ["text": text]
+        if let heard { body["heard"] = String(heard.prefix(1000)) }
+        guard let req = try? post(settings, "v1/warm", body, timeout: 5) else { return }
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
     /// Tells the Pi about a turn the phone answered with a saved reply, so Ellie's history has it. No model call.
     static func record(settings: Settings, requestId: String, text: String, heard: String?, reply: String) async throws {
         var body: [String: Any] = ["requestId": requestId, "text": text, "spoken": reply]
