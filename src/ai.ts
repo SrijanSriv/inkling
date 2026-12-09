@@ -109,13 +109,34 @@ export const localOn = () => Boolean(config.liveLocalUrl && config.liveLocalMode
 const local = () => localClient ??= new OpenAI({ baseURL: config.liveLocalUrl, apiKey: process.env.INKLING_LIVE_LOCAL_API_KEY || "none", maxRetries: 0, timeout: 60_000 });
 
 /** Has the local server read a prompt into its cache without answering it. The next request that starts the same way
- * only reads what follows: on a slow GPU (about 120 tokens a second) that is most of its wait. */
-export function warmLocal(params: Pick<ResponseParams, "instructions" | "input">): void {
+ * only reads what follows: on a slow GPU (about 120 tokens a second) that is most of its wait. The server has one
+ * slot, so one warm runs at a time; a warm asked for meanwhile replaces any waiting one and runs next (the phone sends
+ * the words heard so far about once a second, and only the newest matter). An answer cancels both (`stopWarm`). */
+type WarmParams = Pick<ResponseParams, "instructions" | "input">;
+let warming: AbortController | undefined, nextWarm: WarmParams | undefined;
+export function warmLocal(params: WarmParams): void {
   if (!localOn()) return;
-  local().responses.create(typedInput({ model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: 1 })).catch(() => {});
+  if (warming) { nextWarm = params; return; }
+  const control = warming = new AbortController();
+  local().responses.create(typedInput({ model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: 1 }), { signal: control.signal })
+    .catch(() => {})
+    .finally(() => {
+      if (warming !== control) return;
+      warming = undefined;
+      const next = nextWarm;
+      nextWarm = undefined;
+      if (next) warmLocal(next);
+    });
+}
+function stopWarm(): void {
+  nextWarm = undefined;
+  warming?.abort();
+  warming = undefined;
 }
 
 export function localFirst(params: ResponseParams, main: (signal: AbortSignal) => ResponseStream, signal?: AbortSignal, won?: (i: number) => void): ResponseStream {
+  // The answer must not queue behind a read-ahead of words that are already in its own prompt.
+  stopWarm();
   const client = local();
   const first = (s: AbortSignal) => {
     const control = new AbortController();

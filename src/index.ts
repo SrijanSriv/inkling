@@ -673,10 +673,10 @@ startLiveTurns({
     recordVoiceTurn({ id: current.id, user: current }, text, reply);
     return true;
   },
-  warm: () => {
+  warm: said => {
     const current = getUsers().find(u => u.owner);
     if (!current) return false;
-    warmVoiceTurn({ id: current.id, user: current });
+    warmVoiceTurn({ id: current.id, user: current }, said);
     return true;
   },
   withdraw: id => {

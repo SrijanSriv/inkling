@@ -1035,10 +1035,12 @@ const withResults = (text: string, found: string | undefined) => found
 /** After a voice-app turn is saved, the local model reads the start of the next turn's conversation step (the same
  * instructions and history, up to the next message's timestamp) while the person listens and talks. Otherwise each
  * turn read its whole new tail first: 1 to 1.5 s for one turn's words, 4 s and more after the window moved, and the
- * cloud model answered instead (2026-12-08 call, 1 local answer in 6). */
-export function warmVoiceTurn(chat: Chat): void {
-  if (!localOn() || !config.micCompact || chat.group) return;
-  const next: Incoming = { text: "", images: [], at: new Date(), source: "microphone", voiceApp: true };
+ * cloud model answered instead (2026-12-08 call, 1 local answer in 6). With `text` (the words heard so far, while the
+ * person still talks) it reads those too, so the answer only reads the last few words: reading took a median 0.5 s
+ * for 50 tokens a turn (2026-12-09, 376 requests), most of the local model's wait. */
+export function warmVoiceTurn(chat: Chat, text = ""): void {
+  if (!localOn() || !config.micCompact || chat.group || (text && !localFits(text))) return;
+  const next: Incoming = { text, images: [], at: new Date(), source: "microphone", voiceApp: true };
   warmLocal({
     instructions: voiceInstructions(chat.user, loadMemory(chat.id), "app") + VOICE_DRAFT_RULE,
     input: [...conversationInput(chat.id, true), { role: "user", content: [{ type: "input_text", text: stamped(next, chat.user, false) }] }],
