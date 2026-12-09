@@ -55,6 +55,8 @@ struct Rules: Codable {
     var checkAfterMs = 200, recheckEveryMs = 160
     var softProb: Float = 0.5, hardProb: Float = 0.85
     var hardMinSilenceMs = 400, ceilingMs = 1600
+    /// Smart Turn this sure, with no hanging word, ends the turn sooner: at the 360 ms check, not the 520 ms one.
+    var sureProb: Float = 0.97, sureMinSilenceMs = 320
     /// A weak hanging word ("you", "that", "of") ends the turn only this sure, after this much silence.
     var weakProb: Float = 0.9, weakMinSilenceMs = 600
     /// Background voices keep the voice detector on: when the person's words stop changing for this long the turn
@@ -141,7 +143,7 @@ struct TurnPolicy {
             let best = pauseBest
             let open = hanging(transcript)
             let weak = open && weaklyHanging(transcript) && best >= r.weakProb && silence >= r.weakMinSilenceMs
-            if weak || (best >= r.hardProb && !open && silence >= r.hardMinSilenceMs) {
+            if weak || (best >= r.hardProb && !open && silence >= r.hardMinSilenceMs) || (best >= r.sureProb && !open && silence >= r.sureMinSilenceMs) {
                 phase = .hardEnd
                 return TurnEvent(phase: .hardEnd, silenceMs: silence, reason: String(format: "smart turn %.2f", best) + (best > p ? String(format: " (now %.2f)", p) : ""))
             }
