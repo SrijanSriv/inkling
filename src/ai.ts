@@ -113,20 +113,48 @@ const local = () => localClient ??= new OpenAI({ baseURL: config.liveLocalUrl, a
  * slot, so one warm runs at a time; a warm asked for meanwhile replaces any waiting one and runs next (the phone sends
  * the words heard so far about once a second, and only the newest matter). An answer cancels both (`stopWarm`). */
 type WarmParams = Pick<ResponseParams, "instructions" | "input">;
-let warming: AbortController | undefined, nextWarm: WarmParams | undefined;
-export function warmLocal(params: WarmParams): void {
+let warming: AbortController | undefined, nextWarm: { params: WarmParams; upTo?: string } | undefined;
+/** With `upTo`, the prompt is read only up to the end of that text (the next message's start, or the words heard so
+ * far), with nothing after it. A hybrid model like Qwen3.5 can only go back to a saved state, and llama.cpp saves one
+ * 4 tokens before a prompt's end: ending on the words puts it just before the words the answer adds (the answer then
+ * read 8-10 tokens, 0.15 s, against 39, 0.36 s, in a test on the GTX 1650, 2026-12-09). Needs --checkpoint-min-step 1
+ * on the server, or llama.cpp drops that state for being too close to the last message's start. */
+export function warmLocal(params: WarmParams, upTo?: string): void {
   if (!localOn()) return;
-  if (warming) { nextWarm = params; return; }
+  if (warming) { nextWarm = { params, upTo }; return; }
   const control = warming = new AbortController();
-  local().responses.create(typedInput({ model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: 1 }), { signal: control.signal })
+  (upTo ? readUpTo(params, upTo, control.signal)
+    : local().responses.create(typedInput({ model: config.liveLocalModel!, instructions: params.instructions, input: params.input, max_output_tokens: 1 }), { signal: control.signal }))
     .catch(() => {})
     .finally(() => {
       if (warming !== control) return;
       warming = undefined;
       const next = nextWarm;
       nextWarm = undefined;
-      if (next) warmLocal(next);
+      if (next) warmLocal(next.params, next.upTo);
     });
+}
+
+/** llama.cpp's own endpoints: the chat template applied to the same messages its Responses API makes, cut after
+ * `upTo`, then read as a plain completion of one token. */
+async function readUpTo(params: WarmParams, upTo: string, signal: AbortSignal): Promise<void> {
+  const base = config.liveLocalUrl!.replace(/\/v1\/?$/, "");
+  const headers = { "content-type": "application/json", authorization: `Bearer ${process.env.INKLING_LIVE_LOCAL_API_KEY || "none"}` };
+  const text = (c: unknown) => typeof c === "string" ? c
+    : Array.isArray(c) ? c.map(p => p && typeof p === "object" && "text" in p ? String(p.text) : "").join("") : "";
+  const messages = [
+    ...(params.instructions ? [{ role: "system", content: params.instructions }] : []),
+    ...(Array.isArray(params.input) ? params.input : []).flatMap(i => "role" in i && "content" in i ? [{ role: i.role, content: text(i.content) }] : []),
+  ];
+  const applied = await fetch(`${base}/apply-template`, { method: "POST", headers, body: JSON.stringify({ messages }), signal });
+  if (!applied.ok) throw new Error(`apply-template ${applied.status}`);
+  const prompt = String(((await applied.json()) as { prompt?: unknown }).prompt ?? "");
+  const end = prompt.lastIndexOf(upTo);
+  if (end < 0) throw new Error("warm text not in the prompt");
+  const done = await fetch(`${base}/completion`, { method: "POST", headers, signal,
+    body: JSON.stringify({ prompt: prompt.slice(0, end + upTo.length), n_predict: 1, cache_prompt: true }) });
+  if (!done.ok) throw new Error(`completion ${done.status}`);
+  await done.arrayBuffer();
 }
 function stopWarm(): void {
   nextWarm = undefined;

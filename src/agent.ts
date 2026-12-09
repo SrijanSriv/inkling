@@ -1041,10 +1041,12 @@ const withResults = (text: string, found: string | undefined) => found
 export function warmVoiceTurn(chat: Chat, text = ""): void {
   if (!localOn() || !config.micCompact || chat.group || (text && !localFits(text))) return;
   const next: Incoming = { text, images: [], at: new Date(), source: "microphone", voiceApp: true };
+  const start = stamped(next, chat.user, false);
+  // Read up to the end of the words, not past them: the turn adds words there (warmLocal says why that matters).
   warmLocal({
     instructions: voiceInstructions(chat.user, loadMemory(chat.id), "app") + VOICE_DRAFT_RULE,
-    input: [...conversationInput(chat.id, true), { role: "user", content: [{ type: "input_text", text: stamped(next, chat.user, false) }] }],
-  });
+    input: [...conversationInput(chat.id, true), { role: "user", content: [{ type: "input_text", text: start }] }],
+  }, start);
 }
 
 /** A voice-app turn the phone answered itself with a saved reply (a greeting, a thanks): kept in the history like
