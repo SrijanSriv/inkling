@@ -296,6 +296,7 @@ final class VoiceSession: ObservableObject {
     /// with real turns, and none for 5 minutes after a rate limit.
     private struct Draft { let id: String; let words: String; let heard: String?; let task: Task<Void, Never> }
     private var draft: Draft?
+    private var firstPieceSent = false      // whether this reply's first piece went to the voice (firstPhrase)
     private var readAheadSent = ""          // the words last sent to be read ahead in this turn
     private var readAheadAt = Date.distantPast
     private var draftTried = false
@@ -1134,7 +1135,13 @@ final class VoiceSession: ObservableObject {
     /// Adds a sentence to the reply being spoken, starting to speak if this is its first.
     private func speakStreamed(_ sentence: String) {
         if sentencesIn == nil { startSpeaking() }
-        for s in Self.sentences(Self.speakable(sentence)) where !Self.onlyFiller(s) { for c in Self.clauses(s) { sentencesIn?.yield(c) } }
+        for s in Self.sentences(Self.speakable(sentence)) where !Self.onlyFiller(s) {
+            // The first piece of a reply is cut short: the voice's time grows with its length (39 characters took
+            // 281 ms, 77 took 674 ms, 2026-12-09), and nothing plays until it is made.
+            let pieces = firstPieceSent ? Self.clauses(s) : Self.firstPhrase(s)
+            firstPieceSent = true
+            for c in pieces { sentencesIn?.yield(c) }
+        }
     }
 
     private func startSpeaking() {
@@ -1144,6 +1151,7 @@ final class VoiceSession: ObservableObject {
         else { speech?.cancel(); sentencesIn?.finish(); sentencesIn = nil }  // the hum plays on; the answer follows it
         let (stream, cont) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .unbounded)
         sentencesIn = cont
+        firstPieceSent = false
         phase = .speaking
         heard = []
         speakingCaption = captions.last(where: { $0.fromEllie })?.id
@@ -1274,6 +1282,25 @@ final class VoiceSession: ObservableObject {
         let hers = Set(Self.plain(said.joined(separator: " ")).split(separator: " "))
         let words = Self.plain(heard).split(separator: " ")
         return !words.isEmpty && words.count <= 3 && words.allSatisfy(hers.contains)
+    }
+
+    /// The first sentence of a reply, split after a short first phrase: at a comma, semicolon or colon after 12
+    /// characters, else before "and", "but", "so", "because", "which" or "or" after three words. The rest follows the
+    /// usual clause rule. Short sentences stay whole: a cut in them is heard as a seam for little gain.
+    nonisolated static func firstPhrase(_ sentence: String) -> [String] {
+        guard sentence.count > 40 else { return [sentence] }
+        let ns = sentence as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        let punct = try! NSRegularExpression(pattern: #"^.{12,}?[,;:](?= )"#)
+        let joiner = try! NSRegularExpression(pattern: #"^(?:\S+\s+){3,}?(?=(?:and|but|so|because|which|or)\s)"#, options: .caseInsensitive)
+        for re in [punct, joiner] {
+            guard let m = re.firstMatch(in: sentence, range: full) else { continue }
+            let head = ns.substring(to: m.range.length).trimmingCharacters(in: .whitespaces)
+            let tail = ns.substring(from: m.range.length).trimmingCharacters(in: .whitespaces)
+            guard tail.count >= 15, head.count <= 60 else { continue }
+            return [head] + clauses(tail)
+        }
+        return clauses(sentence)
     }
 
     /// A long sentence split at its commas, so the voice starts on the first clause while it makes the rest.
